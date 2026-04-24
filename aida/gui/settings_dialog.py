@@ -13,11 +13,18 @@ load_dotenv()
 _ENV_PATH = pathlib.Path(__file__).resolve().parents[2] / ".env"
 
 _MODELS = [
-    ("Gemini 2.5 Flash (recommended)", "gemini/gemini-2.5-flash"),
-    ("Gemma 4 31B (flagship)",         "gemini/gemma-4-31b-it"),
-    ("Gemma 4 26B MoE (faster)",       "gemini/gemma-4-26b-a4b-it"),
-    ("Gemma 4 E4B (edge, small)",      "gemini/gemma-4-e4b-it"),
+    ("Gemini 2.5 Flash (recommended)",     "gemini/gemini-2.5-flash"),
+    ("Gemini 2.5 Flash-Lite (high quota)", "gemini/gemini-2.5-flash-lite"),
+    ("Gemma 4 31B ⚠ (experimental)",       "gemini/gemma-4-31b-it"),
+    ("Gemma 4 26B MoE ⚠ (experimental)",   "gemini/gemma-4-26b-a4b-it"),
 ]
+
+_GEMMA_IDS = {"gemini/gemma-4-31b-it", "gemini/gemma-4-26b-a4b-it"}
+
+_GEMMA_WARNING = (
+    "⚠  Experimental — tool calling may be unreliable. "
+    "Use Gemini 2.5 Flash for reliable demos."
+)
 
 
 class SettingsDialog(QDialog):
@@ -55,7 +62,19 @@ class SettingsDialog(QDialog):
         self._model.setFixedHeight(38)
         for label, _ in _MODELS:
             self._model.addItem(label)
+        self._model.currentIndexChanged.connect(self._on_model_changed)
         root.addWidget(self._model)
+
+        # Gemma warning label (hidden by default)
+        self._gemma_warn = QLabel(_GEMMA_WARNING)
+        self._gemma_warn.setWordWrap(True)
+        self._gemma_warn.setStyleSheet(
+            "color: #febc2e; font-size: 11px; "
+            "background-color: #2a1f0a; border: 1px solid #5a3e10; "
+            "border-radius: 6px; padding: 6px 10px;"
+        )
+        self._gemma_warn.setVisible(False)
+        root.addWidget(self._gemma_warn)
 
         # Auto-run
         self._auto_run = QCheckBox("Auto-run code without confirmation  (risky — disable for demos)")
@@ -82,13 +101,22 @@ class SettingsDialog(QDialog):
         btn_row.addWidget(save_btn)
         root.addLayout(btn_row)
 
+    def _on_model_changed(self, index: int):
+        model_id = _MODELS[index][1]
+        self._gemma_warn.setVisible(model_id in _GEMMA_IDS)
+
     def _load_current(self):
         self._api_key.setText(os.getenv("GEMINI_API_KEY", ""))
         current_model = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        matched = False
         for i, (_, model_id) in enumerate(_MODELS):
             if model_id == current_model:
                 self._model.setCurrentIndex(i)
+                matched = True
                 break
+        if not matched:
+            self._model.setCurrentIndex(0)  # fall back to Gemini 2.5 Flash
+        self._on_model_changed(self._model.currentIndex())
         auto_run = os.getenv("AIDA_AUTO_RUN", "true").lower() == "true"
         self._auto_run.setChecked(auto_run)
 
@@ -106,9 +134,10 @@ class SettingsDialog(QDialog):
 
     def get_values(self) -> dict:
         return {
-            "api_key":  self._api_key.text().strip(),
-            "model":    _MODELS[self._model.currentIndex()][1],
-            "auto_run": self._auto_run.isChecked(),
+            "api_key":    self._api_key.text().strip(),
+            "model":      _MODELS[self._model.currentIndex()][1],
+            "auto_run":   self._auto_run.isChecked(),
+            "is_gemma":   _MODELS[self._model.currentIndex()][1] in _GEMMA_IDS,
         }
 
     @staticmethod

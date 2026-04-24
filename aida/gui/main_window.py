@@ -12,11 +12,16 @@ from aida.gui.action_log import ActionLog
 from aida.controller.agent_controller import AgentController
 
 _MODEL_SHORT_NAMES = {
-    "gemini/gemini-2.5-flash":    "Gemini 2.5 Flash",
-    "gemini/gemma-4-31b-it":      "Gemma 4 31B",
-    "gemini/gemma-4-26b-a4b-it":  "Gemma 4 26B MoE",
-    "gemini/gemma-4-e4b-it":      "Gemma 4 E4B",
+    "gemini/gemini-2.5-flash":      "Gemini 2.5 Flash",
+    "gemini/gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
+    "gemini/gemma-4-31b-it":        "Gemma 4 31B",
+    "gemini/gemma-4-26b-a4b-it":    "Gemma 4 26B MoE",
 }
+
+_GEMMA_TOAST = (
+    "⚠  Note: Gemma 4 models may produce unreliable code execution. "
+    "For reliable demos, switch back to Gemini 2.5 Flash in Settings."
+)
 
 
 def _section_label(text: str) -> QLabel:
@@ -280,4 +285,6 @@ class MainWindow(QMainWindow):
             if not self.controller.is_running:
                 self._set_status(f"● {name} · ready", "#28c840")
             self.action_log.log("action", f"Model → {name}")
+            if values.get("is_gemma"):
+                self.chat_panel.add_error_message(_GEMMA_TOAST)
         self.controller._engine.auto_run = values.get("auto_run", True)
