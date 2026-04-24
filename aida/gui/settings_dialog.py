@@ -14,8 +14,9 @@ _ENV_PATH = pathlib.Path(__file__).resolve().parents[2] / ".env"
 
 _MODELS = [
     ("Gemini 2.5 Flash (recommended)", "gemini/gemini-2.5-flash"),
-    ("Gemma 4 27B",                    "gemini/gemma-4-27b-it"),
-    ("Gemma 4 9B",                     "gemini/gemma-4-9b-it"),
+    ("Gemma 4 31B (flagship)",         "gemini/gemma-4-31b-it"),
+    ("Gemma 4 26B MoE (faster)",       "gemini/gemma-4-26b-a4b-it"),
+    ("Gemma 4 E4B (edge, small)",      "gemini/gemma-4-e4b-it"),
 ]
 
 

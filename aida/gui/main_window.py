@@ -12,9 +12,10 @@ from aida.gui.action_log import ActionLog
 from aida.controller.agent_controller import AgentController
 
 _MODEL_SHORT_NAMES = {
-    "gemini/gemini-2.5-flash": "Gemini 2.5 Flash",
-    "gemini/gemma-4-27b-it":   "Gemma 4 27B",
-    "gemini/gemma-4-9b-it":    "Gemma 4 9B",
+    "gemini/gemini-2.5-flash":    "Gemini 2.5 Flash",
+    "gemini/gemma-4-31b-it":      "Gemma 4 31B",
+    "gemini/gemma-4-26b-a4b-it":  "Gemma 4 26B MoE",
+    "gemini/gemma-4-e4b-it":      "Gemma 4 E4B",
 }
 
 
