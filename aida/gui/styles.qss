@@ -78,6 +78,12 @@ QPushButton#stopButton:hover {
     background-color: #ff5f5722;
 }
 
+QPushButton#stopButton:disabled {
+    color: #3a3a42;
+    border-color: #3a3a42;
+    background-color: transparent;
+}
+
 QPushButton#iconButton {
     background-color: transparent;
     border: none;

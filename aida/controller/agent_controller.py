@@ -128,8 +128,20 @@ class AgentController(QObject):
             disable_telemetry=True,
             conversation_history=False,
         )
-        engine.llm.model   = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
-        engine.llm.api_key = os.getenv("GEMINI_API_KEY", "")
+        engine.llm.model          = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        engine.llm.api_key        = os.getenv("GEMINI_API_KEY", "")
+        engine.llm.supports_vision = True
+        engine.computer.emit_images = True
+        # Tell the LLM to display screenshots inline so the viewer picks them up
+        engine.custom_instructions = (
+            "When taking screenshots, use this pattern so the image is shown inline:\n"
+            "```python\n"
+            "import pyautogui, matplotlib.pyplot as plt\n"
+            "shot = pyautogui.screenshot()\n"
+            "plt.figure(figsize=(12,7)); plt.imshow(shot); plt.axis('off'); plt.tight_layout(); plt.show()\n"
+            "```\n"
+            "This sends the image back to you so you can describe what you see."
+        )
         return engine
 
     def run_prompt(self, user_text: str):
