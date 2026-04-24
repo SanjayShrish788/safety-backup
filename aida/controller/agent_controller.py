@@ -1,2 +1,166 @@
-"""QThread controller bridging the engine and the GUI."""
-pass
+"""AgentController — runs the engine in a QThread and bridges to the GUI via signals."""
+import base64
+import os
+import threading
+import pathlib
+
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtGui import QPixmap
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+class _Worker(QThread):
+    """Runs one engine chat call and emits typed signals for each chunk."""
+
+    message_chunk    = pyqtSignal(str)
+    message_complete = pyqtSignal()
+    screenshot_taken = pyqtSignal(QPixmap)
+    action_logged    = pyqtSignal(str, str)   # (event_type, message)
+    code_executing   = pyqtSignal(str)         # code text
+    error_occurred   = pyqtSignal(str)
+    task_finished    = pyqtSignal()
+
+    def __init__(self, engine, prompt: str):
+        super().__init__()
+        self._engine = engine
+        self._prompt = prompt
+
+    def run(self):
+        try:
+            self.action_logged.emit("thinking", "Sending prompt to LLM…")
+            stream = self._engine.chat(
+                message=self._prompt,
+                display=False,
+                stream=True,
+            )
+            for chunk in stream:
+                if self.isInterruptionRequested():
+                    break
+                self._handle(chunk)
+        except Exception as exc:
+            self.error_occurred.emit(str(exc))
+        finally:
+            self.task_finished.emit()
+
+    def _handle(self, chunk: dict):
+        ctype  = chunk.get("type", "")
+        role   = chunk.get("role", "")
+        fmt    = chunk.get("format", "")
+        content = chunk.get("content", "")
+        is_start = chunk.get("start", False)
+        is_end   = chunk.get("end",   False)
+
+        # ── LLM text message ────────────────────────────────────────────────
+        if role == "assistant" and ctype == "message":
+            if is_end:
+                self.message_complete.emit()
+            elif not is_start and content:
+                self.message_chunk.emit(content)
+
+        # ── LLM code block ──────────────────────────────────────────────────
+        elif role == "assistant" and ctype == "code":
+            if is_start:
+                self.action_logged.emit("action", f"Writing {fmt} code…")
+            elif is_end:
+                self.code_executing.emit(content)
+
+        # ── Confirmation (engine about to run code) ──────────────────────────
+        elif ctype == "confirmation":
+            inner = content if isinstance(content, dict) else {}
+            lang  = inner.get("format", "code")
+            code  = inner.get("content", "")
+            self.action_logged.emit("action", f"Executing {lang} code…")
+            self.code_executing.emit(code)
+
+        # ── Computer console output ──────────────────────────────────────────
+        elif role == "computer" and ctype == "console":
+            if fmt == "output" and content and not is_start and not is_end:
+                snippet = str(content).strip()[:120]
+                self.action_logged.emit("success", f"Output: {snippet}")
+
+        # ── Computer image (screenshot) ──────────────────────────────────────
+        elif role == "computer" and ctype == "image":
+            pixmap = self._to_pixmap(fmt, content)
+            if pixmap and not pixmap.isNull():
+                self.action_logged.emit("action", "Screenshot captured")
+                self.screenshot_taken.emit(pixmap)
+
+    @staticmethod
+    def _to_pixmap(fmt: str, content: str) -> QPixmap | None:
+        try:
+            if "base64" in fmt:
+                data = base64.b64decode(content)
+                pixmap = QPixmap()
+                pixmap.loadFromData(data)
+                return pixmap
+            # File path fallback
+            p = pathlib.Path(content)
+            if p.exists():
+                return QPixmap(str(p))
+        except Exception:
+            pass
+        return None
+
+
+class AgentController(QObject):
+    """Public API consumed by MainWindow."""
+
+    message_chunk    = pyqtSignal(str)
+    message_complete = pyqtSignal()
+    screenshot_taken = pyqtSignal(QPixmap)
+    action_logged    = pyqtSignal(str, str)
+    code_executing   = pyqtSignal(str)
+    error_occurred   = pyqtSignal(str)
+    task_finished    = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._worker: _Worker | None = None
+        self._engine = self._make_engine()
+
+    def _make_engine(self):
+        from aida.engine.core import OpenInterpreter
+        engine = OpenInterpreter(
+            auto_run=True,
+            disable_telemetry=True,
+            conversation_history=False,
+        )
+        engine.llm.model   = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        engine.llm.api_key = os.getenv("GEMINI_API_KEY", "")
+        return engine
+
+    def run_prompt(self, user_text: str):
+        if self._worker and self._worker.isRunning():
+            return
+        # Reset engine conversation so each task starts fresh
+        self._engine.messages = []
+
+        self._worker = _Worker(self._engine, user_text)
+        self._worker.message_chunk.connect(self.message_chunk)
+        self._worker.message_complete.connect(self.message_complete)
+        self._worker.screenshot_taken.connect(self.screenshot_taken)
+        self._worker.action_logged.connect(self.action_logged)
+        self._worker.code_executing.connect(self.code_executing)
+        self._worker.error_occurred.connect(self.error_occurred)
+        self._worker.task_finished.connect(self._on_finished)
+        self._worker.start()
+
+    def stop(self):
+        if self._worker and self._worker.isRunning():
+            self._worker.requestInterruption()
+            # Also set the engine's own stop_event if present
+            if hasattr(self._engine, "stop_event"):
+                self._engine.stop_event.set()
+
+    def _on_finished(self):
+        self.task_finished.emit()
+        if self._worker:
+            self._worker.quit()
+            self._worker.wait(3000)
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self._worker and self._worker.isRunning())

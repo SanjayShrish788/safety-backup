@@ -1,2 +1,124 @@
-"""Settings dialog: API key, model selector, mode toggle."""
-pass
+"""Settings dialog: API key, model selector, auto-run toggle."""
+import pathlib
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QComboBox, QCheckBox, QFrame,
+)
+from PyQt6.QtCore import Qt
+from dotenv import load_dotenv, set_key
+import os
+
+load_dotenv()
+
+_ENV_PATH = pathlib.Path(__file__).resolve().parents[2] / ".env"
+
+_MODELS = [
+    ("Gemini 2.5 Flash (recommended)", "gemini/gemini-2.5-flash"),
+    ("Gemma 4 27B",                    "gemini/gemma-4-27b-it"),
+    ("Gemma 4 9B",                     "gemini/gemma-4-9b-it"),
+]
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("AIDA Settings")
+        self.setMinimumWidth(460)
+        self.setModal(True)
+        self._build_ui()
+        self._load_current()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 24, 24, 24)
+        root.setSpacing(20)
+
+        # Title
+        title = QLabel("Settings")
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #e4e4e7;")
+        root.addWidget(title)
+
+        root.addWidget(self._divider())
+
+        # API Key
+        root.addWidget(self._field_label("Google AI Studio API Key"))
+        self._api_key = QLineEdit()
+        self._api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._api_key.setPlaceholderText("AIza…")
+        self._api_key.setFixedHeight(38)
+        root.addWidget(self._api_key)
+
+        # Model
+        root.addWidget(self._field_label("Model"))
+        self._model = QComboBox()
+        self._model.setFixedHeight(38)
+        for label, _ in _MODELS:
+            self._model.addItem(label)
+        root.addWidget(self._model)
+
+        # Auto-run
+        self._auto_run = QCheckBox("Auto-run code without confirmation  (risky — disable for demos)")
+        self._auto_run.setStyleSheet("color: #a0a0a8; font-size: 12px;")
+        root.addWidget(self._auto_run)
+
+        root.addWidget(self._divider())
+
+        # Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.setFixedHeight(36)
+        cancel_btn.clicked.connect(self.reject)
+
+        save_btn = QPushButton("Save")
+        save_btn.setObjectName("runButton")
+        save_btn.setFixedHeight(36)
+        save_btn.setMinimumWidth(90)
+        save_btn.clicked.connect(self._save)
+
+        btn_row.addStretch()
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(save_btn)
+        root.addLayout(btn_row)
+
+    def _load_current(self):
+        self._api_key.setText(os.getenv("GEMINI_API_KEY", ""))
+        current_model = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        for i, (_, model_id) in enumerate(_MODELS):
+            if model_id == current_model:
+                self._model.setCurrentIndex(i)
+                break
+        auto_run = os.getenv("AIDA_AUTO_RUN", "true").lower() == "true"
+        self._auto_run.setChecked(auto_run)
+
+    def _save(self):
+        api_key  = self._api_key.text().strip()
+        model_id = _MODELS[self._model.currentIndex()][1]
+        auto_run = "true" if self._auto_run.isChecked() else "false"
+
+        env = str(_ENV_PATH)
+        if api_key:
+            set_key(env, "GEMINI_API_KEY", api_key)
+        set_key(env, "AIDA_MODEL",    model_id)
+        set_key(env, "AIDA_AUTO_RUN", auto_run)
+        self.accept()
+
+    def get_values(self) -> dict:
+        return {
+            "api_key":  self._api_key.text().strip(),
+            "model":    _MODELS[self._model.currentIndex()][1],
+            "auto_run": self._auto_run.isChecked(),
+        }
+
+    @staticmethod
+    def _field_label(text: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet("color: #a0a0a8; font-size: 12px; font-weight: 600;")
+        return lbl
+
+    @staticmethod
+    def _divider() -> QFrame:
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setStyleSheet("background-color: #26262b; border: none; max-height: 1px;")
+        return line
