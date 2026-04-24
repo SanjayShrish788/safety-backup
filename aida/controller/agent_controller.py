@@ -21,6 +21,7 @@ class _Worker(QThread):
     action_logged    = pyqtSignal(str, str)   # (event_type, message)
     code_executing   = pyqtSignal(str)         # code text
     error_occurred   = pyqtSignal(str)
+    rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
 
     def __init__(self, engine, prompt: str):
@@ -41,9 +42,42 @@ class _Worker(QThread):
                     break
                 self._handle(chunk)
         except Exception as exc:
-            self.error_occurred.emit(str(exc))
+            self._handle_error(exc)
         finally:
             self.task_finished.emit()
+
+    def _handle_error(self, exc: Exception):
+        """Map LiteLLM / network exceptions to clean user-facing messages."""
+        full = str(exc)
+        try:
+            import litellm
+            if isinstance(exc, litellm.RateLimitError):
+                self.action_logged.emit("error", f"Rate limit detail: {full[:200]}")
+                self.error_occurred.emit("⚠ Rate limit reached (429). Too many requests — please wait 30 seconds and try again.")
+                self.rate_limit_hit.emit()
+                return
+            if isinstance(exc, litellm.AuthenticationError):
+                self.action_logged.emit("error", f"Auth error detail: {full[:200]}")
+                self.error_occurred.emit("⚠ Authentication failed. Check your API key in Settings.")
+                return
+            if isinstance(exc, litellm.APIConnectionError):
+                self.action_logged.emit("error", f"Connection error detail: {full[:200]}")
+                self.error_occurred.emit("⚠ Could not reach the API. Check your internet connection.")
+                return
+            if isinstance(exc, litellm.BadRequestError):
+                self.action_logged.emit("error", f"Bad request detail: {full[:200]}")
+                self.error_occurred.emit("⚠ The request was rejected by the API. Try rephrasing your prompt.")
+                return
+            if isinstance(exc, litellm.APIError):
+                self.action_logged.emit("error", f"API error detail: {full[:200]}")
+                self.error_occurred.emit(f"⚠ API error: {type(exc).__name__}. Check the action log for details.")
+                return
+        except ImportError:
+            pass
+        # Generic fallback — strip noisy JSON if present
+        short = full.split("\n")[0][:160]
+        self.action_logged.emit("error", f"Error detail: {full[:300]}")
+        self.error_occurred.emit(f"⚠ Unexpected error: {short}")
 
     def _handle(self, chunk: dict):
         ctype  = chunk.get("type", "")
@@ -114,6 +148,7 @@ class AgentController(QObject):
     action_logged    = pyqtSignal(str, str)
     code_executing   = pyqtSignal(str)
     error_occurred   = pyqtSignal(str)
+    rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -160,6 +195,7 @@ class AgentController(QObject):
         self._worker.action_logged.connect(self.action_logged)
         self._worker.code_executing.connect(self.code_executing)
         self._worker.error_occurred.connect(self.error_occurred)
+        self._worker.rate_limit_hit.connect(self.rate_limit_hit)
         self._worker.task_finished.connect(self._on_finished)
         self._worker.start()
 

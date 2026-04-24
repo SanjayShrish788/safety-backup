@@ -171,3 +171,25 @@ class ChatPanel(QWidget):
         self._typing_row.setParent(None)
         self._typing_row.deleteLater()
         self._typing_row = None
+
+    def add_error_message(self, text: str):
+        """Add a left-aligned amber error bubble."""
+        self._last_agent_bubble = None
+        bubble = QLabel(text)
+        bubble.setWordWrap(True)
+        bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bubble.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        bubble.setStyleSheet("""
+            QLabel {
+                background-color: #2a1f0a;
+                color: #febc2e;
+                border: 1px solid #5a3e10;
+                border-radius: 14px;
+                border-bottom-left-radius: 3px;
+                padding: 10px 14px;
+                font-size: 13px;
+            }
+        """)
+        row = self._make_row(bubble, align_right=False)
+        self._messages.insertWidget(self._messages.count() - 1, row)
+        self._scroll_to_bottom()
