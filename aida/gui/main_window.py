@@ -2,7 +2,7 @@
 import qtawesome as qta
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-    QSplitter, QLabel, QPushButton, QLineEdit, QFrame, QMessageBox,
+    QSplitter, QLabel, QPushButton, QLineEdit, QFrame,
 )
 from PyQt6.QtCore import Qt, QTimer
 
@@ -10,6 +10,12 @@ from aida.gui.chat_panel import ChatPanel
 from aida.gui.screenshot_viewer import ScreenshotViewer
 from aida.gui.action_log import ActionLog
 from aida.controller.agent_controller import AgentController
+
+_MODEL_SHORT_NAMES = {
+    "gemini/gemini-2.5-flash": "Gemini 2.5 Flash",
+    "gemini/gemma-4-27b-it":   "Gemma 4 27B",
+    "gemini/gemma-4-9b-it":    "Gemma 4 9B",
+}
 
 
 def _section_label(text: str) -> QLabel:
@@ -44,6 +50,7 @@ class MainWindow(QMainWindow):
         self._agent_message_started = False
         self._build_ui()
         self._build_controller()
+        self._reset_controls()  # sync status pill with engine's initial model
 
     def _center(self):
         geo = self.screen().availableGeometry()
@@ -60,7 +67,13 @@ class MainWindow(QMainWindow):
             lambda code: self.action_log.log("action", f"Code: {code[:80].strip()}…")
         )
         self.controller.error_occurred.connect(self._on_error)
+        self.controller.rate_limit_hit.connect(self._on_rate_limit)
         self.controller.task_finished.connect(self._on_task_finished)
+
+        self._cooldown_timer = QTimer(self)
+        self._cooldown_timer.setInterval(1000)
+        self._cooldown_timer.timeout.connect(self._tick_cooldown)
+        self._cooldown_remaining = 0
 
     # ── UI build ──────────────────────────────────────────────────────────
     def _build_ui(self):
@@ -217,13 +230,30 @@ class MainWindow(QMainWindow):
         self.action_log.log("success", "Task complete")
 
     def _on_error(self, message: str):
-        self.action_log.log("error", message)
-        QMessageBox.critical(self, "AIDA Error", message)
+        self.chat_panel.hide_typing_indicator()
+        self.chat_panel.add_error_message(message)
+
+    def _on_rate_limit(self):
+        self.action_log.log("error", "Rate limit — 30s cooldown suggested")
+        self._cooldown_remaining = 30
+        self.run_btn.setEnabled(False)
+        self._set_status(f"⏳ Rate limited — wait {self._cooldown_remaining}s", "#febc2e")
+        self._cooldown_timer.start()
+
+    def _tick_cooldown(self):
+        self._cooldown_remaining -= 1
+        if self._cooldown_remaining <= 0:
+            self._cooldown_timer.stop()
+            self._reset_controls()
+        else:
+            self._set_status(f"⏳ Rate limited — wait {self._cooldown_remaining}s", "#febc2e")
 
     def _reset_controls(self):
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
-        self._set_status("● Gemini 2.5 Flash · ready", "#28c840")
+        model_id = self.controller._engine.llm.model
+        name = _MODEL_SHORT_NAMES.get(model_id, model_id.split("/")[-1])
+        self._set_status(f"● {name} · ready", "#28c840")
 
     def _set_status(self, text: str, color: str):
         self.status_pill.setText(text)
@@ -240,9 +270,13 @@ class MainWindow(QMainWindow):
             self._apply_settings(dlg.get_values())
 
     def _apply_settings(self, values: dict):
-        import os
         if values.get("api_key"):
             self.controller._engine.llm.api_key = values["api_key"]
         if values.get("model"):
             self.controller._engine.llm.model = values["model"]
+            model_id = values["model"]
+            name = _MODEL_SHORT_NAMES.get(model_id, model_id.split("/")[-1])
+            if not self.controller.is_running:
+                self._set_status(f"● {name} · ready", "#28c840")
+            self.action_log.log("action", f"Model → {name}")
         self.controller._engine.auto_run = values.get("auto_run", True)
