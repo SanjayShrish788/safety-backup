@@ -132,15 +132,18 @@ class AgentController(QObject):
         engine.llm.api_key        = os.getenv("GEMINI_API_KEY", "")
         engine.llm.supports_vision = True
         engine.computer.emit_images = True
-        # Tell the LLM to display screenshots inline so the viewer picks them up
+        # Tell the LLM to save and display screenshots inline so the viewer picks them up
         engine.custom_instructions = (
             "When taking screenshots, use this pattern so the image is shown inline:\n"
             "```python\n"
-            "import pyautogui, matplotlib.pyplot as plt\n"
+            "import pyautogui, matplotlib.pyplot as plt, pathlib, datetime\n"
             "shot = pyautogui.screenshot()\n"
+            "save_dir = pathlib.Path('screenshots'); save_dir.mkdir(exist_ok=True)\n"
+            "save_path = save_dir / f\"screenshot_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.png\"\n"
+            "shot.save(save_path)\n"
             "plt.figure(figsize=(12,7)); plt.imshow(shot); plt.axis('off'); plt.tight_layout(); plt.show()\n"
             "```\n"
-            "This sends the image back to you so you can describe what you see."
+            "This saves the screenshot to the screenshots/ folder and sends it back to you so you can describe what you see."
         )
         return engine
 

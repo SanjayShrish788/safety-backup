@@ -38,6 +38,11 @@ open-interpreter-main/
 *.njsproj
 *.sln
 
+# Runtime screenshots
+screenshot.png
+screenshots/*.png
+screenshots/*.jpg
+
 # OS
 Thumbs.db
 desktop.ini
