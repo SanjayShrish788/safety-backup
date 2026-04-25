@@ -1,276 +1,299 @@
+// AIDA Bridge - Stable WebSocket Connection
+const SERVER_URL = "ws://localhost:8765";
 let ws = null;
 let isConnected = false;
-let reconnectTimeout = null;
-const SERVER_URL = "ws://localhost:8765";
+let reconnectTimer = null;
+let isConnecting = false;
 
-function updateBadge(connected) {
-  chrome.action.setBadgeText({ text: connected ? "ON" : "OFF" });
-  chrome.action.setBadgeBackgroundColor({
-    color: connected ? "#7c3aed" : "#666"
-  });
-}
+// -- Connection -------------------------------------------------
 
 function connect() {
-  // Do not create duplicate sockets when already connected.
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    console.log("Already connected");
+  // Prevent multiple simultaneous connections.
+  if (isConnecting || (ws && ws.readyState === WebSocket.OPEN)) {
     return;
   }
 
-  if (ws && ws.readyState === WebSocket.CONNECTING) {
-    ws.close();
-  }
+  isConnecting = true;
+  clearTimeout(reconnectTimer);
 
   try {
     ws = new WebSocket(SERVER_URL);
+
+    ws.onopen = () => {
+      isConnecting = false;
+      isConnected = true;
+      updateBadge(true);
+      console.log("AIDA: Connected");
+    };
+
+    ws.onclose = () => {
+      isConnecting = false;
+      isConnected = false;
+      ws = null;
+      updateBadge(false);
+      reconnectTimer = setTimeout(connect, 5000);
+    };
+
+    ws.onerror = () => {
+      isConnecting = false;
+      isConnected = false;
+      updateBadge(false);
+      // onclose will handle reconnect.
+    };
+
+    ws.onmessage = async (event) => {
+      try {
+        const command = JSON.parse(event.data);
+        const result = await handleCommand(command);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              id: command.id,
+              result: result
+            })
+          );
+        }
+      } catch (e) {
+        console.error("AIDA: Message error", e);
+      }
+    };
   } catch (e) {
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout);
-    }
-    reconnectTimeout = setTimeout(connect, 5000);
-    return;
+    isConnecting = false;
+    reconnectTimer = setTimeout(connect, 5000);
   }
-
-  ws.onopen = () => {
-    isConnected = true;
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout);
-      reconnectTimeout = null;
-    }
-    updateBadge(true);
-    console.log("AIDA: Connected");
-  };
-
-  ws.onclose = () => {
-    isConnected = false;
-    updateBadge(false);
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout);
-    }
-    reconnectTimeout = setTimeout(connect, 5000);
-  };
-
-  ws.onerror = () => {
-    isConnected = false;
-    updateBadge(false);
-    // Let onclose drive reconnect timing to avoid duplicate loops.
-  };
-
-  ws.onmessage = async (event) => {
-    const command = JSON.parse(event.data);
-    let result = null;
-
-    try {
-      result = await handleCommand(command);
-    } catch (error) {
-      result = { error: error.message };
-    }
-
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          id: command.id,
-          result
-        })
-      );
-    }
-  };
 }
 
+// -- Command Handler --------------------------------------------
+
 async function handleCommand(command) {
-  const { action, params } = command;
+  const { action, params = {} } = command;
+
+  try {
+    switch (action) {
+      case "screenshot": {
+        const tab = await getActiveTab();
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: "png",
+          quality: 85
+        });
+        const base64 = dataUrl.split(",")[1];
+        // Return both keys for compatibility with existing Python bridge.
+        return {
+          data: base64,
+          screenshot: base64,
+          width: tab.width || 1280,
+          height: tab.height || 800,
+          url: tab.url,
+          title: tab.title
+        };
+      }
+
+      case "click_at":
+      case "click": {
+        const tab = await getActiveTab();
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: (x, y) => {
+            const el = document.elementFromPoint(x, y);
+            if (el) {
+              el.focus();
+              ["mousedown", "mouseup", "click"].forEach((type) => {
+                el.dispatchEvent(
+                  new MouseEvent(type, {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: x,
+                    clientY: y,
+                    view: window
+                  })
+                );
+              });
+              return `clicked ${el.tagName}`;
+            }
+            return "no element found";
+          },
+          args: [params.x, params.y]
+        });
+        await sleep(500);
+        return { success: true };
+      }
+
+      case "type_text":
+      case "type": {
+        const tab = await getActiveTab();
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: (x, y, text) => {
+            let el = document.activeElement;
+            if (!el || (typeof x === "number" && typeof y === "number")) {
+              const pointed = document.elementFromPoint(x, y);
+              if (pointed) {
+                pointed.focus();
+                el = pointed;
+              }
+            }
+            if (!el) return "no active element";
+
+            const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+              window.HTMLInputElement.prototype,
+              "value"
+            )?.set;
+
+            if (
+              nativeInputValueSetter &&
+              (el.tagName === "INPUT" || el.tagName === "TEXTAREA")
+            ) {
+              nativeInputValueSetter.call(el, text);
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            } else if (el.isContentEditable) {
+              el.innerText = text;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            } else {
+              el.value = text;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            return `typed: ${text}`;
+          },
+          args: [params.x, params.y, params.text || ""]
+        });
+        await sleep(300);
+        return { success: true };
+      }
+
+      case "press_key":
+      case "key": {
+        const tab = await getActiveTab();
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: (key) => {
+            const el = document.activeElement || document.body;
+            ["keydown", "keypress", "keyup"].forEach((type) => {
+              el.dispatchEvent(
+                new KeyboardEvent(type, {
+                  key: key,
+                  code: key,
+                  bubbles: true,
+                  cancelable: true
+                })
+              );
+            });
+            if (key === "Enter") {
+              const form = el.closest("form");
+              if (form) form.submit();
+            }
+            return `pressed ${key}`;
+          },
+          args: [params.key]
+        });
+        await sleep(300);
+        return { success: true };
+      }
+
+      case "navigate": {
+        const tab = await getActiveTab();
+        await chrome.tabs.update(tab.id, {
+          url: params.url
+        });
+        await sleep(2500);
+        return { success: true, url: params.url };
+      }
+
+      case "scroll": {
+        const tab = await getActiveTab();
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: (amount) => {
+            window.scrollBy({
+              top: amount,
+              behavior: "smooth"
+            });
+          },
+          args: [params.amount || params.delta || 500]
+        });
+        await sleep(500);
+        return { success: true };
+      }
+
+      case "get_text": {
+        const tab = await getActiveTab();
+        const result = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => document.body.innerText.substring(0, 10000)
+        });
+        return { text: result[0].result };
+      }
+
+      case "execute_script": {
+        const tab = await getActiveTab();
+        const result = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: new Function(`return (async () => { ${params.script || ""} })()`)
+        });
+        return { result: result[0].result };
+      }
+
+      case "get_url": {
+        const tab = await getActiveTab();
+        return { url: tab.url };
+      }
+
+      case "get_title": {
+        const tab = await getActiveTab();
+        return { title: tab.title };
+      }
+
+      case "new_tab": {
+        const tab = await chrome.tabs.create({
+          url: params.url || "about:blank"
+        });
+        await sleep(1500);
+        return { tabId: tab.id, success: true };
+      }
+
+      case "ping":
+        return {
+          pong: true,
+          connected: true,
+          version: "1.0"
+        };
+
+      default:
+        return {
+          error: `Unknown action: ${action}`
+        };
+    }
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// -- Helpers ----------------------------------------------------
+
+async function getActiveTab() {
   const tabs = await chrome.tabs.query({
     active: true,
     currentWindow: true
   });
-  const tabId = tabs[0].id;
-
-  switch (action) {
-    case "screenshot": {
-      const dataUrl = await chrome.tabs.captureVisibleTab(
-        null,
-        { format: "png", quality: 90 }
-      );
-      const base64 = dataUrl.split(",")[1];
-      return {
-        screenshot: base64,
-        url: tabs[0].url,
-        title: tabs[0].title,
-        width: screen.width,
-        height: screen.height
-      };
-    }
-
-    case "click":
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (x, y) => {
-          const element = document.elementFromPoint(x, y);
-          if (element) {
-            element.click();
-            element.dispatchEvent(
-              new MouseEvent("mousedown", {
-                bubbles: true,
-                clientX: x,
-                clientY: y
-              })
-            );
-            element.dispatchEvent(
-              new MouseEvent("mouseup", {
-                bubbles: true,
-                clientX: x,
-                clientY: y
-              })
-            );
-            element.dispatchEvent(
-              new MouseEvent("click", {
-                bubbles: true,
-                clientX: x,
-                clientY: y
-              })
-            );
-            return `${element.tagName} clicked`;
-          }
-          return "no element at position";
-        },
-        args: [params.x, params.y]
-      });
-      await sleep(500);
-      return { success: true };
-
-    case "type":
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (x, y, text) => {
-          const element = document.elementFromPoint(x, y);
-          if (element) {
-            element.focus();
-            if (element.tagName === "INPUT" || element.tagName === "TEXTAREA") {
-              element.value = "";
-              element.dispatchEvent(
-                new Event("input", { bubbles: true })
-              );
-            }
-            for (const char of text) {
-              element.dispatchEvent(
-                new KeyboardEvent("keydown", {
-                  key: char,
-                  bubbles: true
-                })
-              );
-              if (element.tagName === "INPUT" || element.tagName === "TEXTAREA") {
-                element.value += char;
-              } else {
-                document.execCommand("insertText", false, char);
-              }
-              element.dispatchEvent(
-                new KeyboardEvent("keyup", {
-                  key: char,
-                  bubbles: true
-                })
-              );
-              element.dispatchEvent(
-                new Event("input", { bubbles: true })
-              );
-            }
-            element.dispatchEvent(
-              new Event("change", { bubbles: true })
-            );
-            return `typed: ${text}`;
-          }
-          return "no element found";
-        },
-        args: [params.x, params.y, params.text]
-      });
-      await sleep(300);
-      return { success: true };
-
-    case "key":
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (key) => {
-          const element = document.activeElement;
-          element.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key,
-              code: key === "Enter" ? "Enter" : key,
-              keyCode: key === "Enter" ? 13 : 0,
-              bubbles: true
-            })
-          );
-          element.dispatchEvent(
-            new KeyboardEvent("keyup", {
-              key,
-              bubbles: true
-            })
-          );
-          if (key === "Enter" && element.tagName === "FORM") {
-            element.submit();
-          }
-        },
-        args: [params.key]
-      });
-      await sleep(300);
-      return { success: true };
-
-    case "scroll":
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (x, y, deltaY) => {
-          window.scrollBy(0, deltaY);
-        },
-        args: [
-          params.x || 0,
-          params.y || 0,
-          params.delta || 500
-        ]
-      });
-      await sleep(300);
-      return { success: true };
-
-    case "navigate":
-      await chrome.tabs.update({ url: params.url });
-      await sleep(2000);
-      return { success: true, url: params.url };
-
-    case "get_url":
-      return { url: tabs[0].url };
-
-    case "get_text": {
-      const textResult = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => document.body.innerText
-      });
-      return { text: textResult[0].result };
-    }
-
-    case "execute_script": {
-      const scriptResult = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (script) => (0, eval)(script),
-        args: [params.script]
-      });
-      return { result: scriptResult[0].result };
-    }
-
-    case "new_tab":
-      await chrome.tabs.create({
-        url: params.url || "about:blank",
-        active: true
-      });
-      await sleep(1500);
-      return { success: true };
-
-    case "ping":
-      return { pong: true };
-
-    default:
-      return { error: `Unknown action: ${action}` };
+  if (!tabs || !tabs[0]) {
+    throw new Error("No active tab found");
   }
+  return tabs[0];
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-connect();
+function updateBadge(connected) {
+  chrome.action.setBadgeText({
+    text: connected ? "ON" : ""
+  });
+  chrome.action.setBadgeBackgroundColor({
+    color: connected ? "#7c3aed" : "#666666"
+  });
+}
+
+// -- Start ------------------------------------------------------
+
+setTimeout(connect, 1000);

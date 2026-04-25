@@ -16,6 +16,7 @@ _WS_SERVER_LOGGER = logging.getLogger("aida.websocket.server")
 _WS_SERVER_LOGGER.addHandler(logging.NullHandler())
 _WS_SERVER_LOGGER.propagate = False
 _WS_SERVER_LOGGER.setLevel(logging.CRITICAL)
+logging.getLogger("websockets").setLevel(logging.ERROR)
 
 
 class BrowserServer:
@@ -57,22 +58,21 @@ class BrowserServer:
             await asyncio.Future()
 
     async def _handle(self, websocket):
-        current_websocket = self._websocket
-        if (
-            current_websocket
-            and current_websocket != websocket
-            and not current_websocket.closed
-        ):
-            # Keep one active owner connection to avoid reconnect ping-pong.
+        logging.getLogger("websockets").setLevel(logging.ERROR)
+
+        if self._websocket is not None and self._websocket != websocket:
+            old = self._websocket
+            self._websocket = None
             try:
-                await websocket.close(code=1000, reason="Another client is already connected")
+                await old.close()
             except Exception:
                 pass
-            return
 
+        was_connected = self._connected
         self._websocket = websocket
         self._connected = True
-        print("✓ Browser extension connected!")
+        if not was_connected:
+            print("✓ Browser extension connected!")
         try:
             async for message in websocket:
                 try:
@@ -92,13 +92,13 @@ class BrowserServer:
         except websockets.exceptions.ConnectionClosed:
             pass
         except Exception as exc:
-            if "handshake" not in str(exc).lower():
+            err = str(exc).lower()
+            if "handshake" not in err and "eof" not in err:
                 print(f"Extension error: {exc}")
         finally:
             if self._websocket == websocket:
                 self._connected = False
                 self._websocket = None
-                print("Browser extension disconnected")
 
     def set_screenshot_callback(self, callback: Callable[[str], None] | None):
         self._screenshot_callback = callback
