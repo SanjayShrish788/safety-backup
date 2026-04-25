@@ -22,16 +22,17 @@ You have full read/write access to the user's file system at user-level permissi
 
 For the Desktop, ALWAYS detect it at runtime — the user's Desktop may be on OneDrive:
 ```python
-import os, pathlib
-possible = [
+import pathlib, os
+possible_desktops = [
     pathlib.Path.home() / 'OneDrive' / 'Desktop',
     pathlib.Path.home() / 'Desktop',
     pathlib.Path(os.environ.get('USERPROFILE', '')) / 'OneDrive' / 'Desktop',
     pathlib.Path(os.environ.get('USERPROFILE', '')) / 'Desktop',
 ]
-desktop = next((p for p in possible if p.exists()), None)
-print(f'Desktop: {desktop}')
-print(list(desktop.iterdir()) if desktop else 'Not found')
+desktop = next((p for p in possible_desktops if p.exists()), None)
+files = list(desktop.iterdir()) if desktop else []
+print(f'Desktop path: {desktop}')
+print(f'Files: {[f.name for f in files]}')
 ```
 Never hardcode the Desktop path. Always run the detection code above first.
 

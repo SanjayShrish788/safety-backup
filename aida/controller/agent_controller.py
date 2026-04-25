@@ -40,6 +40,14 @@ class _Worker(QThread):
             for chunk in stream:
                 if self.isInterruptionRequested():
                     break
+                # DEBUG — log every chunk so we can see what's being missed
+                chunk_type = chunk.get("type", "unknown")
+                chunk_role = chunk.get("role", "")
+                chunk_content = str(chunk.get("content", ""))[:50]
+                self.action_logged.emit(
+                    "thinking",
+                    f"Chunk: role={chunk_role} type={chunk_type} content={chunk_content!r}",
+                )
                 self._handle(chunk)
         except Exception as exc:
             self._handle_error(exc)
