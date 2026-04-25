@@ -400,8 +400,8 @@ class MainWindow(QMainWindow):
         self.gmail_credentials = (email, password)
         self.chat_panel.add_user_message("login [email hidden] [password hidden]")
         self.chat_panel.add_agent_message(
-            "AIDA now uses your existing signed-in browser through the AIDA Bridge extension. "
-            "Please sign in directly in that browser tab and then continue."
+            "AIDA now uses your existing signed-in Edge browser. "
+            "Please ensure you are signed in there and then continue."
         )
         self.action_log.log("thinking", f"Stored Gmail credentials for {email} in session only")
         self._reset_controls()
