@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         self.resize(1200, 800)
         self.teach_recorder = TeachModeRecorder()
         self.gmail_credentials: tuple[str, str] | None = None
+        self._awaiting_agent_followup = False
         self._center()
         self._build_ui()
         self._build_controller()
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
             lambda code: self.action_log.log("action", f"Code: {code[:80].strip()}…")
         )
         self.controller.confirmation_requested.connect(self._on_confirmation_requested)
+        self.controller.ask_user_requested.connect(self._on_ask_user_requested)
         self.controller.message_started.connect(self._on_message_started)
         self.controller.error_occurred.connect(self._on_error)
         self.controller.rate_limit_hit.connect(self._on_rate_limit)
@@ -364,6 +366,18 @@ class MainWindow(QMainWindow):
         if self._handle_login_command(text):
             return
 
+        if self._awaiting_agent_followup:
+            self._awaiting_agent_followup = False
+            self.input_field.clear()
+            self.chat_panel.add_user_message(text)
+            self.chat_panel.show_typing_indicator()
+            self.action_log.log("action", f"Response: {text}")
+            self.run_btn.setEnabled(False)
+            self.stop_btn.setEnabled(True)
+            self._set_status("● Running…", "#febc2e")
+            self.controller.run_prompt(text, reset_history=False)
+            return
+
         self.input_field.clear()
         self.chat_panel.add_user_message(text)
         self.chat_panel.show_typing_indicator()
@@ -491,6 +505,9 @@ class MainWindow(QMainWindow):
     def _on_task_finished(self):
         self.chat_panel.hide_typing_indicator()
         self._reset_controls()
+        if self._awaiting_agent_followup:
+            self._set_status("● Waiting for reply", "#febc2e")
+            return
         self.action_log.log("success", "Task complete")
 
     def _on_error(self, message: str):
@@ -539,6 +556,12 @@ class MainWindow(QMainWindow):
         dlg = CodeConfirmationDialog(code, risk, self)
         dlg.exec()
         self.controller.resolve_confirmation(dlg.choice)
+
+    def _on_ask_user_requested(self, question: str):
+        self.chat_panel.hide_typing_indicator()
+        self.chat_panel.add_agent_message(question)
+        self.action_log.log("thinking", f"Waiting for user: {question}")
+        self._awaiting_agent_followup = True
 
     def _apply_settings(self, values: dict):
         import os

@@ -1,20 +1,209 @@
 """Browser and document tool functions exposed to AIDA-generated code."""
 from __future__ import annotations
 
+import base64
+import subprocess
+import sys
+import traceback
+
+import psutil
+
 
 _browser = None
 
 
-def get_browser():
+def get_browser(browser_type: str | None = None):
     global _browser
-    from aida.controller.browser_controller import BrowserController
-    import os
+    try:
+        from aida.controller.browser_controller import BrowserController
+        import os
 
-    if _browser is None or not _browser.is_open():
-        browser_type = os.getenv("AIDA_BROWSER", "chromium")
-        _browser = BrowserController(browser_type)
-        _browser.launch(headless=False)
-    return _browser
+        if _browser is None or not _browser.is_open():
+            btype = browser_type or os.getenv("AIDA_BROWSER", "chromium")
+            _browser = BrowserController(btype)
+            _browser.launch(headless=False)
+        return _browser
+    except Exception as exc:
+        print(f"Browser launch error: {exc}", file=sys.stderr)
+        traceback.print_exc()
+        raise
+
+
+def detect_open_browsers() -> dict:
+    """
+    Detect which browsers are currently running.
+    Returns dict: {'edge': True/False, 'chrome': True/False, 'firefox': True/False}
+    """
+    open_browsers = {
+        "edge": False,
+        "chrome": False,
+        "firefox": False,
+    }
+
+    browser_processes = {
+        "edge": ["msedge.exe", "msedge"],
+        "chrome": ["chrome.exe", "chrome"],
+        "firefox": ["firefox.exe", "firefox"],
+    }
+
+    for proc in psutil.process_iter(["name"]):
+        try:
+            proc_name = (proc.info["name"] or "").lower()
+            for browser, process_names in browser_processes.items():
+                if any(process_name in proc_name for process_name in process_names):
+                    open_browsers[browser] = True
+        except Exception:
+            continue
+
+    return open_browsers
+
+
+def get_open_browser_names() -> list:
+    """Get list of currently open browser names."""
+    detected = detect_open_browsers()
+    return [browser for browser, is_open in detected.items() if is_open]
+
+
+def connect_to_existing_browser(browser_name: str) -> str:
+    """
+    Connect Playwright to an already-open browser using CDP.
+    Works for Edge and Chrome when launched with a remote debugging port.
+    """
+    global _browser
+
+    try:
+        from playwright.sync_api import sync_playwright
+
+        cdp_ports = {
+            "edge": 9222,
+            "chrome": 9223,
+        }
+
+        port = cdp_ports.get(browser_name, 9222)
+
+        pw = sync_playwright().start()
+        browser_raw = pw.chromium.connect_over_cdp(f"http://localhost:{port}")
+
+        context = browser_raw.contexts[0]
+        page = context.pages[0] if context.pages else context.new_page()
+
+        class ExistingBrowserWrapper:
+            def __init__(self, browser, pg, playwright):
+                self._browser = browser
+                self._page = pg
+                self._playwright = playwright
+
+            def navigate(self, url):
+                if not url.startswith("http"):
+                    url = "https://" + url
+                self._page.goto(url, wait_until="domcontentloaded")
+                import time
+
+                time.sleep(1)
+                return f"Navigated to {url}"
+
+            def is_open(self):
+                return True
+
+            def get_current_url(self):
+                return self._page.url
+
+            def get_page_text(self):
+                return self._page.inner_text("body")
+
+            def find_and_click(self, selector=None, text=None):
+                if text:
+                    self._page.get_by_text(text, exact=False).first.click()
+                elif selector:
+                    self._page.locator(selector).first.click()
+                return "Clicked"
+
+            def find_and_type(self, selector=None, text=None, value=""):
+                if selector:
+                    self._page.locator(selector).first.fill(value)
+                elif text:
+                    self._page.get_by_text(text, exact=False).first.fill(value)
+                return "Typed"
+
+            def press_key(self, key):
+                self._page.keyboard.press(key)
+                return f"Pressed {key}"
+
+            def screenshot(self):
+                return base64.b64encode(self._page.screenshot()).decode()
+
+            def wait_for_element(self, selector, timeout=10000):
+                try:
+                    self._page.wait_for_selector(selector, timeout=timeout)
+                    return True
+                except Exception:
+                    return False
+
+            def scroll_down(self, amount=500):
+                self._page.mouse.wheel(0, amount)
+                return f"Scrolled {amount}px"
+
+            def close(self):
+                pass
+
+            def gmail_get_recent_emails(self, sender, count=10):
+                from aida.controller.browser_controller import BrowserController
+
+                temp = BrowserController.__new__(BrowserController)
+                temp._page = self._page
+                return temp.gmail_get_recent_emails(sender, count)
+
+        _browser = ExistingBrowserWrapper(browser_raw, page, pw)
+        return f"Connected to existing {browser_name}"
+
+    except Exception as exc:
+        return f"Could not connect to {browser_name}: {exc}"
+
+
+def smart_browser_init() -> str:
+    """
+    Smart browser initialization:
+    1. Detect open browsers
+    2. Return status message for agent to report to user
+    3. Agent asks user which to use
+    4. Call use_browser(browser_name) based on response
+    """
+    open_browsers = get_open_browser_names()
+
+    if not open_browsers:
+        return "NO_BROWSER_OPEN"
+    if len(open_browsers) == 1:
+        return f"SINGLE_BROWSER:{open_browsers[0]}"
+    return f"MULTIPLE_BROWSERS:{','.join(open_browsers)}"
+
+
+def use_browser(browser_name: str) -> str:
+    """
+    Use a specific browser for automation.
+    If browser is open: connect to it.
+    If not open: launch it fresh.
+    """
+    global _browser
+    browser_name = browser_name.lower().strip()
+    browser_aliases = {
+        "microsoft edge": "edge",
+        "msedge": "edge",
+        "google chrome": "chrome",
+        "chromium": "chromium",
+    }
+    browser_name = browser_aliases.get(browser_name, browser_name)
+    open_browsers = get_open_browser_names()
+
+    if browser_name in open_browsers:
+        result = connect_to_existing_browser(browser_name)
+        if "Could not connect" not in result:
+            return result
+
+    from aida.controller.browser_controller import BrowserController
+
+    _browser = BrowserController(browser_name)
+    _browser.launch(headless=False)
+    return f"Launched new {browser_name} browser"
 
 
 def browser_open(url: str) -> str:

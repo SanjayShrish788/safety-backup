@@ -22,6 +22,7 @@ class _Worker(QThread):
     action_logged    = pyqtSignal(str, str)   # (event_type, message)
     code_executing   = pyqtSignal(str)         # code text
     confirmation_requested = pyqtSignal(str, str, str)  # language, code, risk
+    ask_user_requested = pyqtSignal(str)
     error_occurred   = pyqtSignal(str)
     rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
@@ -92,6 +93,10 @@ class _Worker(QThread):
         # ── Code output / result ─────────────────────────────────────────────
         elif role == "computer" and ctype == "console":
             stripped = "" if content is None else str(content).strip()
+            if "ASK_USER:" in stripped:
+                question = stripped.split("ASK_USER:", 1)[1].strip()
+                self.ask_user_requested.emit(question)
+                return True
             if stripped and stripped not in ("None", "1"):
                 self.action_logged.emit("success", f"Output: {stripped}")
 
@@ -176,6 +181,7 @@ class AgentController(QObject):
     action_logged    = pyqtSignal(str, str)
     code_executing   = pyqtSignal(str)
     confirmation_requested = pyqtSignal(str, str, str)
+    ask_user_requested = pyqtSignal(str)
     error_occurred   = pyqtSignal(str)
     rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
@@ -213,10 +219,11 @@ class AgentController(QObject):
         )
         return engine
 
-    def run_prompt(self, user_text: str):
+    def run_prompt(self, user_text: str, reset_history: bool = True):
         if self._worker and self._worker.isRunning():
             return
-        self._engine.messages = []
+        if reset_history:
+            self._engine.messages = []
 
         self._worker = _Worker(self._engine, user_text)
         self._worker.message_started.connect(self.message_started)
@@ -226,6 +233,7 @@ class AgentController(QObject):
         self._worker.action_logged.connect(self.action_logged)
         self._worker.code_executing.connect(self.code_executing)
         self._worker.confirmation_requested.connect(self.confirmation_requested)
+        self._worker.ask_user_requested.connect(self.ask_user_requested)
         self._worker.error_occurred.connect(self.error_occurred)
         self._worker.rate_limit_hit.connect(self.rate_limit_hit)
         self._worker.task_finished.connect(self._on_finished)

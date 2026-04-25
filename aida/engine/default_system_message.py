@@ -72,7 +72,7 @@ For ANY request involving websites, the internet, Gmail, YouTube, LinkedIn, or a
 
 ALWAYS start your code with:
 ```python
-from aida.engine.browser_tool import browser_open, browser_click, browser_type, browser_press, browser_get_text, browser_wait, browser_scroll, browser_close, gmail_get_emails, create_email_summary_doc, create_report_doc
+from aida.engine.browser_tool import browser_open, browser_click, browser_type, browser_press, browser_get_text, browser_wait, browser_scroll, browser_close, gmail_get_emails, create_email_summary_doc, create_report_doc, smart_browser_init, use_browser, get_open_browser_names
 ```
 
 Then use the browser functions.
@@ -82,6 +82,40 @@ Examples of when to use browser tools:
 - "search youtube for X" → browser_open('youtube.com'), browser_click(selector='input[name=search_query]'), browser_type(selector='input[name=search_query]', value='X'), browser_press('Enter')
 - "check my gmail" → browser_open('mail.google.com')
 - "go to any website" → browser_open('website.com')
+
+## Smart Browser Detection
+
+Before ANY browser task, ALWAYS run this first:
+
+```python
+from aida.engine.browser_tool import (
+    smart_browser_init, use_browser, browser_open,
+    get_open_browser_names
+)
+
+status = smart_browser_init()
+
+if status == 'NO_BROWSER_OPEN':
+    print('ASK_USER: No browser is open. Which browser should I use? (Edge/Chrome/Chromium)')
+elif status.startswith('SINGLE_BROWSER:'):
+    browser = status.split(':')[1]
+    print(f'ASK_USER: I detected {browser} is open. Should I use it or open a different browser?')
+elif status.startswith('MULTIPLE_BROWSERS:'):
+    browsers = status.split(':')[1]
+    print(f'ASK_USER: I detected these browsers are open: {browsers}. Which should I use?')
+```
+
+When you see ASK_USER in output:
+- Show that message to the user in chat
+- Wait for user response
+- Then call: use_browser('edge') or use_browser('chrome') etc
+- Then proceed with the original task
+
+After user chooses browser, continue the task:
+```python
+use_browser('edge')
+browser_open('google.com')
+```
 
 You have access to a Playwright browser controller.
 Use these functions for ANY web-based task:
@@ -111,7 +145,8 @@ from aida.engine.browser_tool import (
     browser_press, browser_get_text, browser_screenshot,
     browser_wait, browser_scroll, browser_url,
     browser_close, gmail_get_emails,
-    create_email_summary_doc, create_report_doc
+    create_email_summary_doc, create_report_doc,
+    smart_browser_init, use_browser, get_open_browser_names
 )
 ```
 

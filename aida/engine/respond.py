@@ -20,7 +20,8 @@ try:
         browser_screenshot, browser_wait,
         browser_scroll, browser_url, browser_close,
         gmail_get_emails, create_email_summary_doc,
-        create_report_doc
+        create_report_doc, smart_browser_init,
+        use_browser, get_open_browser_names
     )
 except ImportError:
     pass
