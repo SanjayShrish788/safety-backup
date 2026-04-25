@@ -54,7 +54,7 @@ class _Worker(QThread):
     def _handle(self, chunk: dict) -> bool:
         role    = chunk.get("role", "")
         ctype   = chunk.get("type", "")
-        content = chunk.get("content", "") or ""
+        content = chunk.get("content", "")
         start   = chunk.get("start", False)
         end     = chunk.get("end",   False)
 
@@ -91,7 +91,7 @@ class _Worker(QThread):
 
         # ── Code output / result ─────────────────────────────────────────────
         elif role == "computer" and ctype == "console":
-            stripped = content.strip()
+            stripped = "" if content is None else str(content).strip()
             if stripped and stripped not in ("None", "1"):
                 self.action_logged.emit("success", f"Output: {stripped}")
 
@@ -102,11 +102,11 @@ class _Worker(QThread):
             elif end:
                 self.message_complete.emit()
             elif content:
-                self.message_chunk.emit(content)
+                self.message_chunk.emit(str(content))
 
         # ── Screenshot ───────────────────────────────────────────────────────
         elif role == "computer" and ctype == "image":
-            pixmap = self._to_pixmap(chunk.get("format", ""), content)
+            pixmap = self._to_pixmap(chunk.get("format", ""), str(content or ""))
             if pixmap and not pixmap.isNull():
                 self.action_logged.emit("action", "Screenshot captured")
                 self.screenshot_taken.emit(pixmap)
