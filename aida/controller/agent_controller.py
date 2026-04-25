@@ -8,6 +8,7 @@ from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from PyQt6.QtGui import QPixmap
 
 from dotenv import load_dotenv
+from aida.controller import vision_browser
 
 load_dotenv()
 
@@ -190,6 +191,7 @@ class AgentController(QObject):
         super().__init__(parent)
         self._worker: _Worker | None = None
         self._engine = self._make_engine()
+        self._setup_browser_callbacks()
 
     def _make_engine(self):
         from aida.engine.core import OpenInterpreter
@@ -218,6 +220,28 @@ class AgentController(QObject):
             "This saves the screenshot to the screenshots/ folder and sends it back to you so you can describe what you see."
         )
         return engine
+
+    def _setup_browser_callbacks(self):
+        """Wire browser vision loop to UI."""
+        try:
+            server = vision_browser.get_server()
+
+            def on_browser_screenshot(b64_data):
+                """Show browser screenshots in Live Screen."""
+                from PyQt6.QtCore import QByteArray
+
+                try:
+                    img_data = base64.b64decode(b64_data)
+                    pixmap = QPixmap()
+                    pixmap.loadFromData(QByteArray(img_data))
+                    if not pixmap.isNull():
+                        self.screenshot_taken.emit(pixmap)
+                except Exception as exc:
+                    print(f"Screenshot display error: {exc}")
+
+            server.set_screenshot_callback(on_browser_screenshot)
+        except Exception as exc:
+            print(f"Browser callback setup: {exc}")
 
     def run_prompt(self, user_text: str, reset_history: bool = True):
         if self._worker and self._worker.isRunning():
@@ -307,4 +331,3 @@ def classify_code_risk(code: str) -> str:
         return "MEDIUM"
 
     return "LOW"
-

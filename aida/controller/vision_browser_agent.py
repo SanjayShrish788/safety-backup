@@ -28,7 +28,7 @@ class VisionBrowserAgent(QObject):
 
     def _get_server(self):
         if self._server is None:
-            from aida.controller.browser_server import get_server
+            from aida.controller.vision_browser import get_server
 
             self._server = get_server()
         return self._server

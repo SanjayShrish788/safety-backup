@@ -2,6 +2,7 @@
 import sys
 import os
 import pathlib
+import threading
 os.environ["QT_LOGGING_RULES"] = "qt.qpa.screen=false"
 from PyQt6.QtWidgets import QApplication
 from aida.gui.main_window import MainWindow
@@ -15,6 +16,22 @@ def load_stylesheet(app: QApplication) -> None:
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("AIDA")
+
+    def start_browser_server():
+        try:
+            from aida.controller.vision_browser import get_server
+
+            get_server()
+            print("Browser server ready")
+        except Exception as exc:
+            print(f"Browser server: {exc}")
+
+    browser_thread = threading.Thread(
+        target=start_browser_server,
+        daemon=True,
+    )
+    browser_thread.start()
+
     load_stylesheet(app)
     window = MainWindow()
     window.show()
