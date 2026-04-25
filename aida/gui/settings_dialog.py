@@ -2,7 +2,7 @@
 import pathlib
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QComboBox, QCheckBox, QFrame,
+    QPushButton, QComboBox, QCheckBox, QFrame, QMessageBox,
 )
 from PyQt6.QtCore import Qt
 from dotenv import load_dotenv, set_key
@@ -22,6 +22,12 @@ _MODELS = [
 _GEMMA_IDS: set[str] = set()   # no experimental-warning models currently
 
 _GEMMA_WARNING = ""
+
+
+def _mask_key(api_key: str) -> str:
+    if len(api_key) <= 8:
+        return "Current: ********"
+    return f"Current: {api_key[:8]}..."
 
 
 class SettingsDialog(QDialog):
@@ -51,11 +57,16 @@ class SettingsDialog(QDialog):
         self._api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self._api_key.setPlaceholderText("sk-… (OpenAI) or AIza… (Google)")
         self._api_key.setFixedHeight(38)
+        self._api_key.returnPressed.connect(self._save)
         root.addWidget(self._api_key)
 
         api_hint = QLabel("OpenAI key (sk-…) or Google AI key (AIza…)")
         api_hint.setStyleSheet("color: #6b6b75; font-size: 11px;")
         root.addWidget(api_hint)
+
+        self._masked_key = QLabel("")
+        self._masked_key.setStyleSheet("color: #6b6b75; font-size: 11px;")
+        root.addWidget(self._masked_key)
 
         # Model
         root.addWidget(self._field_label("Model"))
@@ -91,6 +102,10 @@ class SettingsDialog(QDialog):
         cancel_btn.setFixedHeight(36)
         cancel_btn.clicked.connect(self.reject)
 
+        test_btn = QPushButton("Test Connection")
+        test_btn.setFixedHeight(36)
+        test_btn.clicked.connect(self._test_connection)
+
         save_btn = QPushButton("Save")
         save_btn.setObjectName("runButton")
         save_btn.setFixedHeight(36)
@@ -98,6 +113,7 @@ class SettingsDialog(QDialog):
         save_btn.clicked.connect(self._save)
 
         btn_row.addStretch()
+        btn_row.addWidget(test_btn)
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(save_btn)
         root.addLayout(btn_row)
@@ -109,6 +125,7 @@ class SettingsDialog(QDialog):
     def _load_current(self):
         api_key = os.getenv("OPENAI_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
         self._api_key.setText(api_key)
+        self._masked_key.setText(_mask_key(api_key) if api_key else "No API key saved")
         current_model = os.getenv("AIDA_MODEL", "gpt-4o-mini")
         matched = False
         for i, (_, model_id) in enumerate(_MODELS):
@@ -136,6 +153,29 @@ class SettingsDialog(QDialog):
         set_key(env, "AIDA_MODEL",    model_id)
         set_key(env, "AIDA_AUTO_RUN", auto_run)
         self.accept()
+
+    def _test_connection(self):
+        api_key = self._api_key.text().strip()
+        if not api_key:
+            QMessageBox.warning(self, "Test Connection", "Enter an API key first.")
+            return
+
+        model_id = _MODELS[self._model.currentIndex()][1]
+        try:
+            import litellm
+
+            litellm.completion(
+                model=model_id,
+                api_key=api_key,
+                messages=[{"role": "user", "content": "Reply with OK."}],
+                max_tokens=5,
+                temperature=0,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Test Connection", f"Connection failed:\n{str(exc)[:500]}")
+            return
+
+        QMessageBox.information(self, "Test Connection", "✓ Connected")
 
     def get_values(self) -> dict:
         return {
