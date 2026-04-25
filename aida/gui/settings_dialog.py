@@ -19,6 +19,12 @@ _MODELS = [
     ("Gemini 2.5 Flash (Google)",  "gemini/gemini-2.5-flash"),
 ]
 
+_BROWSERS = [
+    ("Chromium (built-in)", "chromium"),
+    ("Google Chrome", "chrome"),
+    ("Microsoft Edge", "edge"),
+]
+
 _GEMMA_IDS: set[str] = set()   # no experimental-warning models currently
 
 _GEMMA_WARNING = ""
@@ -76,6 +82,14 @@ class SettingsDialog(QDialog):
             self._model.addItem(label)
         self._model.currentIndexChanged.connect(self._on_model_changed)
         root.addWidget(self._model)
+
+        # Browser Settings
+        root.addWidget(self._field_label("Browser Settings"))
+        self._browser = QComboBox()
+        self._browser.setFixedHeight(38)
+        for label, _ in _BROWSERS:
+            self._browser.addItem(label)
+        root.addWidget(self._browser)
 
         # Gemma warning label (hidden by default)
         self._gemma_warn = QLabel(_GEMMA_WARNING)
@@ -136,12 +150,20 @@ class SettingsDialog(QDialog):
         if not matched:
             self._model.setCurrentIndex(0)  # fall back to GPT-4o Mini
         self._on_model_changed(self._model.currentIndex())
+
+        current_browser = os.getenv("AIDA_BROWSER", "chromium")
+        for i, (_, browser_id) in enumerate(_BROWSERS):
+            if browser_id == current_browser:
+                self._browser.setCurrentIndex(i)
+                break
+
         auto_run = os.getenv("AIDA_AUTO_RUN", "false").lower() == "true"
         self._auto_run.setChecked(auto_run)
 
     def _save(self):
         api_key  = self._api_key.text().strip()
         model_id = _MODELS[self._model.currentIndex()][1]
+        browser_id = _BROWSERS[self._browser.currentIndex()][1]
         auto_run = "true" if self._auto_run.isChecked() else "false"
 
         env = str(_ENV_PATH)
@@ -151,7 +173,9 @@ class SettingsDialog(QDialog):
             else:
                 set_key(env, "GEMINI_API_KEY", api_key)
         set_key(env, "AIDA_MODEL",    model_id)
+        set_key(env, "AIDA_BROWSER",  browser_id)
         set_key(env, "AIDA_AUTO_RUN", auto_run)
+        os.environ["AIDA_BROWSER"] = browser_id
         self.accept()
 
     def _test_connection(self):
@@ -181,6 +205,7 @@ class SettingsDialog(QDialog):
         return {
             "api_key":    self._api_key.text().strip(),
             "model":      _MODELS[self._model.currentIndex()][1],
+            "browser":    _BROWSERS[self._browser.currentIndex()][1],
             "auto_run":   self._auto_run.isChecked(),
             "is_gemma":   _MODELS[self._model.currentIndex()][1] in _GEMMA_IDS,
         }

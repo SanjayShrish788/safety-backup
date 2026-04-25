@@ -1,4 +1,6 @@
 """Main application window."""
+import re
+
 import qtawesome as qta
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
@@ -73,6 +75,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("AIDA — AI-Powered Intelligent Desktop Agent")
         self.resize(1200, 800)
         self.teach_recorder = TeachModeRecorder()
+        self.gmail_credentials: tuple[str, str] | None = None
         self._center()
         self._build_ui()
         self._build_controller()
@@ -358,6 +361,8 @@ class MainWindow(QMainWindow):
         text = self.input_field.toPlainText().strip()
         if not text or self.controller.is_running:
             return
+        if self._handle_login_command(text):
+            return
 
         self.input_field.clear()
         self.chat_panel.add_user_message(text)
@@ -370,6 +375,36 @@ class MainWindow(QMainWindow):
         self._set_status("● Running…", "#febc2e")
 
         self.controller.run_prompt(text)
+
+    def _handle_login_command(self, text: str) -> bool:
+        match = re.match(r"^login\s+(\S+@\S+)\s+(.+)$", text, re.IGNORECASE)
+        if not match:
+            return False
+
+        email, password = match.group(1), match.group(2)
+        self.input_field.clear()
+        self.gmail_credentials = (email, password)
+        self.chat_panel.add_user_message("login [email hidden] [password hidden]")
+        self.chat_panel.add_agent_message("Logging in to Gmail...")
+        self.action_log.log("thinking", f"Gmail login requested for {email}")
+        self._set_status("● Logging in...", "#febc2e")
+
+        try:
+            from aida.engine.browser_tool import get_browser
+
+            browser = get_browser()
+            if browser.gmail_login(email, password):
+                self.chat_panel.add_agent_message("Logged in successfully! Continuing task...")
+                self.action_log.log("success", "Gmail login successful")
+            else:
+                self.chat_panel.add_error_message("Gmail login failed. Please check the credentials or complete verification in the browser.")
+                self.action_log.log("error", "Gmail login failed")
+        except Exception as exc:
+            self.chat_panel.add_error_message(f"Gmail login failed: {str(exc)[:160]}")
+            self.action_log.log("error", f"Gmail login error: {str(exc)[:240]}")
+        finally:
+            self._reset_controls()
+        return True
 
     def _on_stop(self):
         if not self.controller.is_running:
@@ -506,6 +541,8 @@ class MainWindow(QMainWindow):
         self.controller.resolve_confirmation(dlg.choice)
 
     def _apply_settings(self, values: dict):
+        import os
+
         if values.get("api_key"):
             self.controller._engine.llm.api_key = values["api_key"]
         if values.get("model"):
@@ -515,4 +552,7 @@ class MainWindow(QMainWindow):
             if not self.controller.is_running:
                 self._set_status(f"● {name} · ready", "#28c840")
             self.action_log.log("action", f"Model → {name}")
+        if values.get("browser"):
+            os.environ["AIDA_BROWSER"] = values["browser"]
+            self.action_log.log("action", f"Browser → {values['browser']}")
         self.controller._engine.auto_run = values.get("auto_run", True)

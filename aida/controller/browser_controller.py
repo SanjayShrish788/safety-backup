@@ -205,6 +205,32 @@ class BrowserController:
             return page.locator(".a3s, .gmail_default").first.inner_text()
         return "Email not found"
 
+    def gmail_is_logged_in(self) -> bool:
+        """Check if user is logged in to Gmail."""
+        self.navigate("https://mail.google.com")
+        time.sleep(3)
+        current_url = self._ensure_page().url
+        return "accounts.google.com" not in current_url
+
+    def gmail_login(self, email: str, password: str) -> bool:
+        """
+        Login to Gmail with provided credentials.
+        Returns True if successful.
+        """
+        page = self._ensure_page()
+        self.navigate("https://accounts.google.com")
+        time.sleep(2)
+
+        page.fill('[type="email"]', email)
+        page.press('[type="email"]', "Enter")
+        time.sleep(2)
+
+        page.fill('[type="password"]', password)
+        page.press('[type="password"]', "Enter")
+        time.sleep(3)
+
+        return "myaccount.google.com" in page.url or "mail.google.com" in page.url
+
     def gmail_get_recent_emails(self, sender: str, count: int = 10) -> list[dict]:
         """
         Get recent emails from a sender with full content.
