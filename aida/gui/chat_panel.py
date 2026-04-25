@@ -82,6 +82,7 @@ class ChatPanel(QWidget):
         super().__init__(parent)
         self._last_agent_bubble: _Bubble | None = None
         self._typing_row: QWidget | None = None
+        self._message_count = 0
         self._build_ui()
 
     def _build_ui(self):
@@ -101,10 +102,42 @@ class ChatPanel(QWidget):
         self._messages = QVBoxLayout(self._container)
         self._messages.setContentsMargins(4, 8, 4, 8)
         self._messages.setSpacing(10)
+        self._messages.addWidget(self._build_empty_state(), stretch=1)
         self._messages.addStretch()
 
         self._scroll.setWidget(self._container)
         layout.addWidget(self._scroll)
+
+    def _build_empty_state(self) -> QWidget:
+        self._empty_state = QWidget()
+        self._empty_state.setStyleSheet("background: transparent;")
+        box = QVBoxLayout(self._empty_state)
+        box.setContentsMargins(24, 24, 24, 24)
+        box.setSpacing(8)
+        box.addStretch()
+
+        title = QLabel("👋 Hi, I'm AIDA")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("color: #e4e4e7; font-size: 24px; font-weight: 700;")
+
+        prompt = QLabel("What can I help you with today?")
+        prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        prompt.setStyleSheet("color: #a0a0a8; font-size: 14px;")
+
+        subtitle = QLabel("Try: 'Take a screenshot' or 'Open Notepad and type Hello'")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setStyleSheet("color: #6b6b75; font-size: 12px;")
+
+        box.addWidget(title)
+        box.addWidget(prompt)
+        box.addWidget(subtitle)
+        box.addStretch()
+        return self._empty_state
+
+    def _hide_empty_state(self):
+        if self._message_count == 0:
+            self._empty_state.setVisible(False)
+        self._message_count += 1
 
     def _scroll_to_bottom(self):
         QTimer.singleShot(50, lambda: self._scroll.verticalScrollBar().setValue(
@@ -127,6 +160,7 @@ class ChatPanel(QWidget):
 
     def add_user_message(self, text: str):
         """Add a right-aligned purple user bubble."""
+        self._hide_empty_state()
         self._last_agent_bubble = None
         bubble = _Bubble(text, is_user=True)
         row = self._make_row(bubble, align_right=True)
@@ -135,6 +169,7 @@ class ChatPanel(QWidget):
 
     def add_agent_message(self, text: str = ""):
         """Add a left-aligned dark agent bubble and return it for streaming."""
+        self._hide_empty_state()
         bubble = _Bubble(text, is_user=False)
         self._last_agent_bubble = bubble
         row = self._make_row(bubble, align_right=False)
@@ -154,6 +189,7 @@ class ChatPanel(QWidget):
         """Show the three-dot typing animation."""
         if self._typing_row is not None:
             return
+        self._empty_state.setVisible(False)
         indicator = _TypingIndicator()
         self._typing_row = QWidget()
         self._typing_row.setStyleSheet("background: transparent;")
@@ -174,6 +210,7 @@ class ChatPanel(QWidget):
 
     def add_error_message(self, text: str):
         """Add a left-aligned amber error bubble."""
+        self._hide_empty_state()
         self._last_agent_bubble = None
         bubble = QLabel(text)
         bubble.setWordWrap(True)

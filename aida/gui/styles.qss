@@ -95,6 +95,21 @@ QPushButton#iconButton:hover {
     background-color: #26262b;
 }
 
+QPushButton#quickCommandButton {
+    background-color: #1a1a1f;
+    color: #c9c9d1;
+    border: 1px solid #2f2f37;
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+QPushButton#quickCommandButton:hover {
+    color: #ffffff;
+    border-color: #7c3aed;
+    background-color: #211a2f;
+}
+
 /* ── Text inputs ─────────────────────────────────────────────────────────── */
 QLineEdit, QTextEdit {
     background-color: #1a1a1f;

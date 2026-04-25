@@ -2,9 +2,10 @@
 import qtawesome as qta
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
-    QSplitter, QLabel, QPushButton, QLineEdit, QFrame,
+    QSplitter, QLabel, QPushButton, QTextEdit, QFrame,
 )
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
 
 from aida.gui.chat_panel import ChatPanel
 from aida.gui.screenshot_viewer import ScreenshotViewer
@@ -18,6 +19,22 @@ _MODEL_SHORT_NAMES = {
     "gemini/gemini-2.5-flash":   "Gemini 2.5 Flash",
 }
 
+
+class PromptInput(QTextEdit):
+    submitted = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptRichText(False)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                super().keyPressEvent(event)
+                return
+            self.submitted.emit()
+            return
+        super().keyPressEvent(event)
 
 
 def _section_label(text: str) -> QLabel:
@@ -51,6 +68,7 @@ class MainWindow(QMainWindow):
         self._center()
         self._build_ui()
         self._build_controller()
+        self._build_shortcuts()
         self._reset_controls()  # sync status pill with engine's initial model
 
     def _center(self):
@@ -91,6 +109,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._build_topbar())
         layout.addWidget(self._build_main_area(), stretch=1)
         layout.addWidget(self._build_bottombar())
+
+    def _build_shortcuts(self):
+        stop_shortcut = QShortcut(QKeySequence("Esc"), self)
+        stop_shortcut.activated.connect(self._on_stop)
+
+        settings_shortcut = QShortcut(QKeySequence("Ctrl+,"), self)
+        settings_shortcut.activated.connect(self._open_settings)
 
     def _build_topbar(self) -> QWidget:
         bar = QWidget()
@@ -158,21 +183,40 @@ class MainWindow(QMainWindow):
 
     def _build_bottombar(self) -> QWidget:
         bar = QWidget()
-        bar.setFixedHeight(60)
+        bar.setFixedHeight(104)
         bar.setStyleSheet("background-color: #141417; border-radius: 10px;")
-        layout = QHBoxLayout(bar)
+        layout = QVBoxLayout(bar)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(8)
 
-        self.input_field = QLineEdit()
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(8)
+        for label, command in [
+            ("📸 Screenshot", "Take a screenshot and describe what you see"),
+            ("📝 Notepad", "Open Notepad and type 'Hello from AIDA'"),
+            ("🖥️ System Info", "Show my system information"),
+            ("📂 Desktop Files", "List all files on my Desktop"),
+            ("⏰ Current Time", "What's the current time and date?"),
+        ]:
+            btn = QPushButton(label)
+            btn.setObjectName("quickCommandButton")
+            btn.setFixedHeight(28)
+            btn.clicked.connect(lambda checked=False, text=command: self._run_demo_command(text))
+            quick_row.addWidget(btn)
+        quick_row.addStretch()
+
+        input_row = QHBoxLayout()
+        input_row.setSpacing(8)
+
+        self.input_field = PromptInput()
         self.input_field.setPlaceholderText("Type a command…")
-        self.input_field.setFixedHeight(38)
+        self.input_field.setFixedHeight(44)
         self.input_field.setStyleSheet(
-            "QLineEdit { background-color: #1a1a1f; color: #e4e4e7; "
-            "border: 1px solid #3a3a42; border-radius: 10px; padding: 0 14px; font-size: 13px; }"
-            "QLineEdit:focus { border-color: #7c3aed; }"
+            "QTextEdit { background-color: #1a1a1f; color: #e4e4e7; "
+            "border: 1px solid #3a3a42; border-radius: 10px; padding: 8px 14px; font-size: 13px; }"
+            "QTextEdit:focus { border-color: #7c3aed; }"
         )
-        self.input_field.returnPressed.connect(self._on_run)
+        self.input_field.submitted.connect(self._on_run)
 
         self.run_btn = QPushButton("▶  Run")
         self.run_btn.setObjectName("runButton")
@@ -187,14 +231,17 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._on_stop)
 
-        layout.addWidget(self.input_field, stretch=1)
-        layout.addWidget(self.run_btn)
-        layout.addWidget(self.stop_btn)
+        input_row.addWidget(self.input_field, stretch=1)
+        input_row.addWidget(self.run_btn)
+        input_row.addWidget(self.stop_btn)
+
+        layout.addLayout(quick_row)
+        layout.addLayout(input_row)
         return bar
 
     # ── Slots ─────────────────────────────────────────────────────────────
     def _on_run(self):
-        text = self.input_field.text().strip()
+        text = self.input_field.toPlainText().strip()
         if not text or self.controller.is_running:
             return
 
@@ -210,10 +257,18 @@ class MainWindow(QMainWindow):
         self.controller.run_prompt(text)
 
     def _on_stop(self):
+        if not self.controller.is_running:
+            return
         self.controller.stop()
         self.chat_panel.hide_typing_indicator()
         self.action_log.log("error", "Task stopped by user")
         self._reset_controls()
+
+    def _run_demo_command(self, text: str):
+        if self.controller.is_running:
+            return
+        self.input_field.setPlainText(text)
+        self._on_run()
 
     def _on_message_started(self):
         self.chat_panel.hide_typing_indicator()
