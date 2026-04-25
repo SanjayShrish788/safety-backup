@@ -42,6 +42,7 @@ open-interpreter-main/
 screenshot.png
 screenshots/*.png
 screenshots/*.jpg
+aida/browser_sessions/
 
 # OS
 Thumbs.db
