@@ -52,7 +52,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("AIDA — AI-Powered Intelligent Desktop Agent")
         self.resize(1200, 800)
         self._center()
-        self._agent_message_started = False
         self._build_ui()
         self._build_controller()
         self._reset_controls()  # sync status pill with engine's initial model
@@ -71,6 +70,7 @@ class MainWindow(QMainWindow):
         self.controller.code_executing.connect(
             lambda code: self.action_log.log("action", f"Code: {code[:80].strip()}…")
         )
+        self.controller.message_started.connect(self._on_message_started)
         self.controller.error_occurred.connect(self._on_error)
         self.controller.rate_limit_hit.connect(self._on_rate_limit)
         self.controller.task_finished.connect(self._on_task_finished)
@@ -205,7 +205,6 @@ class MainWindow(QMainWindow):
         self.chat_panel.show_typing_indicator()
         self.action_log.log("action", f"Task: {text}")
 
-        self._agent_message_started = False
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self._set_status("● Running…", "#febc2e")
@@ -218,19 +217,18 @@ class MainWindow(QMainWindow):
         self.action_log.log("error", "Task stopped by user")
         self._reset_controls()
 
+    def _on_message_started(self):
+        self.chat_panel.hide_typing_indicator()
+        self.chat_panel.add_agent_message("")
+
     def _on_message_chunk(self, text: str):
-        if not self._agent_message_started:
-            self.chat_panel.hide_typing_indicator()
-            self.chat_panel.add_agent_message("")
-            self._agent_message_started = True
         self.chat_panel.append_to_last_agent_message(text)
 
     def _on_message_complete(self):
-        self._agent_message_started = False
+        pass
 
     def _on_task_finished(self):
         self.chat_panel.hide_typing_indicator()
-        self._agent_message_started = False
         self._reset_controls()
         self.action_log.log("success", "Task complete")
 

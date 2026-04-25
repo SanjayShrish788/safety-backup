@@ -1,7 +1,6 @@
 """AgentController — runs the engine in a QThread and bridges to the GUI via signals."""
 import base64
 import os
-import threading
 import pathlib
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
@@ -15,6 +14,7 @@ load_dotenv()
 class _Worker(QThread):
     """Runs one engine chat call and emits typed signals for each chunk."""
 
+    message_started  = pyqtSignal()
     message_chunk    = pyqtSignal(str)
     message_complete = pyqtSignal()
     screenshot_taken = pyqtSignal(QPixmap)
@@ -30,9 +30,6 @@ class _Worker(QThread):
         self._prompt = prompt
 
     def run(self):
-        import sys, pathlib
-        _dbg = pathlib.Path("debug_chunks.txt").open("a", buffering=1)
-        _dbg.write(f"\n=== NEW RUN: {self._prompt!r} ===\n")
         try:
             self.action_logged.emit("thinking", "Sending prompt to LLM…")
             stream = self._engine.chat(
@@ -40,22 +37,48 @@ class _Worker(QThread):
                 display=False,
                 stream=True,
             )
-            _dbg.write(f"stream type: {type(stream)}\n")
-            count = 0
             for chunk in stream:
-                count += 1
-                _dbg.write(f"chunk #{count}: {chunk}\n")
-                _dbg.flush()
                 if self.isInterruptionRequested():
                     break
                 self._handle(chunk)
-            _dbg.write(f"=== DONE: {count} chunks total ===\n")
         except Exception as exc:
-            _dbg.write(f"EXCEPTION: {type(exc).__name__}: {exc}\n")
             self._handle_error(exc)
         finally:
-            _dbg.close()
             self.task_finished.emit()
+
+    def _handle(self, chunk: dict):
+        role    = chunk.get("role", "")
+        ctype   = chunk.get("type", "")
+        content = chunk.get("content", "") or ""
+        start   = chunk.get("start", False)
+        end     = chunk.get("end",   False)
+
+        # ── Code being written ───────────────────────────────────────────────
+        if role == "assistant" and ctype == "code":
+            if start:
+                self.action_logged.emit("action", "Writing code…")
+
+        # ── Code output / result ─────────────────────────────────────────────
+        elif role == "computer" and ctype == "console":
+            stripped = content.strip()
+            if stripped and stripped not in ("None", "1"):
+                self.action_logged.emit("success", f"Output: {stripped[:120]}")
+
+        # ── Agent text response — route to chat panel ────────────────────────
+        elif role == "assistant" and ctype == "message":
+            if start:
+                self.message_started.emit()
+            elif end:
+                self.message_complete.emit()
+            elif content:
+                self.message_chunk.emit(content)
+
+        # ── Screenshot ───────────────────────────────────────────────────────
+        elif role == "computer" and ctype == "image":
+            pixmap = self._to_pixmap(chunk.get("format", ""), content)
+            if pixmap and not pixmap.isNull():
+                self.action_logged.emit("action", "Screenshot captured")
+                self.screenshot_taken.emit(pixmap)
 
     def _get_clean_error_message(self, exc: Exception) -> str:
         error_str = str(exc).lower()
@@ -65,7 +88,7 @@ class _Worker(QThread):
                 or "quota" in error_str):
             return "⚠ Rate limit reached. Switch to Flash Lite in Settings for unlimited quota."
 
-        if ("midstream" in error_str or "fallback" in error_str):
+        if "midstream" in error_str or "fallback" in error_str:
             return "⚠ Rate limit reached. Please wait or switch to Flash Lite in Settings."
 
         if ("authentication" in error_str or "api_key" in error_str
@@ -90,56 +113,6 @@ class _Worker(QThread):
                 or "fallback" in error_str):
             self.rate_limit_hit.emit()
 
-    def _handle(self, chunk: dict):
-        ctype   = chunk.get("type", "")
-        role    = chunk.get("role", "")
-        fmt     = chunk.get("format", "")
-        content = chunk.get("content", "")
-        is_start = chunk.get("start", False)
-        is_end   = chunk.get("end",   False)
-
-        # RAW debug — visible in action log
-        self.action_logged.emit(
-            "thinking",
-            f"RAW role={role!r} type={ctype!r} start={is_start} end={is_end} "
-            f"content={str(content)[:60]!r}",
-        )
-
-        # ── LLM text message ────────────────────────────────────────────────
-        if role == "assistant" and ctype == "message":
-            if is_end:
-                self.message_complete.emit()
-            elif not is_start and content:
-                self.message_chunk.emit(content)
-
-        # ── LLM code block ──────────────────────────────────────────────────
-        elif role == "assistant" and ctype == "code":
-            if is_start:
-                self.action_logged.emit("action", f"Writing {fmt} code…")
-            elif is_end:
-                self.code_executing.emit(content)
-
-        # ── Confirmation (engine about to run code) ──────────────────────────
-        elif ctype == "confirmation":
-            inner = content if isinstance(content, dict) else {}
-            lang  = inner.get("format", "code")
-            code  = inner.get("content", "")
-            self.action_logged.emit("action", f"Executing {lang} code…")
-            self.code_executing.emit(code)
-
-        # ── Computer console output ──────────────────────────────────────────
-        elif role == "computer" and ctype == "console":
-            if fmt == "output" and content and not is_start and not is_end:
-                snippet = str(content).strip()[:120]
-                self.action_logged.emit("success", f"Output: {snippet}")
-
-        # ── Computer image (screenshot) ──────────────────────────────────────
-        elif role == "computer" and ctype == "image":
-            pixmap = self._to_pixmap(fmt, content)
-            if pixmap and not pixmap.isNull():
-                self.action_logged.emit("action", "Screenshot captured")
-                self.screenshot_taken.emit(pixmap)
-
     @staticmethod
     def _to_pixmap(fmt: str, content: str) -> QPixmap | None:
         try:
@@ -148,7 +121,6 @@ class _Worker(QThread):
                 pixmap = QPixmap()
                 pixmap.loadFromData(data)
                 return pixmap
-            # File path fallback
             p = pathlib.Path(content)
             if p.exists():
                 return QPixmap(str(p))
@@ -160,6 +132,7 @@ class _Worker(QThread):
 class AgentController(QObject):
     """Public API consumed by MainWindow."""
 
+    message_started  = pyqtSignal()
     message_chunk    = pyqtSignal(str)
     message_complete = pyqtSignal()
     screenshot_taken = pyqtSignal(QPixmap)
@@ -181,11 +154,10 @@ class AgentController(QObject):
             disable_telemetry=True,
             conversation_history=False,
         )
-        engine.llm.model          = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
-        engine.llm.api_key        = os.getenv("GEMINI_API_KEY", "")
+        engine.llm.model           = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        engine.llm.api_key         = os.getenv("GEMINI_API_KEY", "")
         engine.llm.supports_vision = True
         engine.computer.emit_images = True
-        # Tell the LLM to save and display screenshots inline so the viewer picks them up
         engine.custom_instructions = (
             "When taking screenshots, use this pattern so the image is shown inline:\n"
             "```python\n"
@@ -203,10 +175,10 @@ class AgentController(QObject):
     def run_prompt(self, user_text: str):
         if self._worker and self._worker.isRunning():
             return
-        # Reset engine conversation so each task starts fresh
         self._engine.messages = []
 
         self._worker = _Worker(self._engine, user_text)
+        self._worker.message_started.connect(self.message_started)
         self._worker.message_chunk.connect(self.message_chunk)
         self._worker.message_complete.connect(self.message_complete)
         self._worker.screenshot_taken.connect(self.screenshot_taken)
@@ -220,7 +192,6 @@ class AgentController(QObject):
     def stop(self):
         if self._worker and self._worker.isRunning():
             self._worker.requestInterruption()
-            # Also set the engine's own stop_event if present
             if hasattr(self._engine, "stop_event"):
                 self._engine.stop_event.set()
 
