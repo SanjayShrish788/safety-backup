@@ -90,7 +90,6 @@ class MainWindow(QMainWindow):
     # ── Controller setup ──────────────────────────────────────────────────
     def _build_controller(self):
         self.controller = AgentController(self)
-        self.vision_agent = self.controller.vision_agent
         self.controller.message_chunk.connect(self._on_message_chunk)
         self.controller.message_complete.connect(self._on_message_complete)
         self.controller.screenshot_taken.connect(self.screenshot_viewer.update_screenshot)
@@ -100,16 +99,10 @@ class MainWindow(QMainWindow):
         )
         self.controller.confirmation_requested.connect(self._on_confirmation_requested)
         self.controller.ask_user_requested.connect(self._on_ask_user_requested)
-        self.controller.browser_task_requested.connect(self._on_browser_task_requested)
         self.controller.message_started.connect(self._on_message_started)
         self.controller.error_occurred.connect(self._on_error)
         self.controller.rate_limit_hit.connect(self._on_rate_limit)
         self.controller.task_finished.connect(self._on_task_finished)
-        self.vision_agent.screenshot_taken.connect(self.screenshot_viewer.update_screenshot)
-        self.vision_agent.action_taken.connect(lambda msg: self.action_log.log("action", msg))
-        self.vision_agent.message_update.connect(self._on_vision_message)
-        self.vision_agent.task_complete.connect(self._on_vision_task_complete)
-        self.vision_agent.error_occurred.connect(self._on_vision_error)
 
         self._cooldown_timer = QTimer(self)
         self._cooldown_timer.setInterval(1000)
@@ -415,7 +408,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_stop(self):
-        if not self.controller.is_running and not self.vision_agent._running:
+        if not self.controller.is_running:
             return
         self.controller.stop()
         self.chat_panel.hide_typing_indicator()
@@ -498,14 +491,11 @@ class MainWindow(QMainWindow):
 
     def _on_task_finished(self):
         self.chat_panel.hide_typing_indicator()
-        if self.vision_agent._running:
-            return
         self._reset_controls()
         if self._awaiting_agent_followup:
             self._set_status("● Waiting for reply", "#febc2e")
             return
-        if not self.vision_agent._running:
-            self.action_log.log("success", "Task complete")
+        self.action_log.log("success", "Task complete")
 
     def _on_error(self, message: str):
         self.chat_panel.hide_typing_indicator()
@@ -559,34 +549,6 @@ class MainWindow(QMainWindow):
         self.chat_panel.add_agent_message(question)
         self.action_log.log("thinking", f"Waiting for user: {question}")
         self._awaiting_agent_followup = True
-
-    def _on_browser_task_requested(self, task: str):
-        self.chat_panel.hide_typing_indicator()
-        self.chat_panel.add_agent_message("")
-        self.chat_panel.append_to_last_agent_message(f"Starting browser task: {task}")
-        self.action_log.log("action", f"Browser task: {task}")
-        self._set_status("● Browser task...", "#febc2e")
-        self.vision_agent.run_task(task)
-
-    def _on_vision_message(self, text: str):
-        self.chat_panel.hide_typing_indicator()
-        if self.chat_panel._last_agent_bubble is None:
-            self.chat_panel.add_agent_message("")
-        self.chat_panel.append_to_last_agent_message(text)
-
-    def _on_vision_task_complete(self, text: str):
-        self.chat_panel.hide_typing_indicator()
-        if self.chat_panel._last_agent_bubble is None:
-            self.chat_panel.add_agent_message("")
-        self.chat_panel.append_to_last_agent_message(f"\n{text}")
-        self.action_log.log("success", "Task complete")
-        self._reset_controls()
-
-    def _on_vision_error(self, text: str):
-        self.chat_panel.hide_typing_indicator()
-        self.chat_panel.add_error_message(text)
-        self.action_log.log("error", text)
-        self._reset_controls()
 
     def _apply_settings(self, values: dict):
         import os
