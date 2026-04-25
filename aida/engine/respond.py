@@ -12,6 +12,21 @@ def display_markdown_message(text):
 from .render_message import render_message
 
 
+BROWSER_TOOL_PRELUDE = """# AIDA Browser Tools (always available)
+try:
+    from aida.engine.browser_tool import (
+        browser_open, browser_click, browser_type,
+        browser_press, browser_get_text,
+        browser_screenshot, browser_wait,
+        browser_scroll, browser_url, browser_close,
+        gmail_get_emails, create_email_summary_doc,
+        create_report_doc
+    )
+except ImportError:
+    pass
+"""
+
+
 def respond(interpreter):
     """
     Yields chunks.
@@ -282,6 +297,10 @@ def respond(interpreter):
                         "content": "Code block was empty. Please try again, be sure to write code before executing.",
                     }
                     continue
+
+                if language == "python" and "from aida.engine.browser_tool import" not in code:
+                    code = BROWSER_TOOL_PRELUDE + "\n" + code
+                    interpreter.messages[-1]["content"] = code
 
                 # Yield a message, such that the user can stop code execution if they want to
                 try:
