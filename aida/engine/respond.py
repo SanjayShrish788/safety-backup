@@ -17,7 +17,8 @@ try:
     from aida.engine.browser_tool import (
         browser_open, browser_click, browser_type,
         browser_press, browser_get_text, browser_url,
-        browser_scroll, browser_wait, browser_close,
+        browser_scroll, browser_wait, browser_execute_script,
+        browser_get_html, browser_close, browser_is_connected,
         gmail_get_emails, create_email_summary_doc,
         create_report_doc
     )

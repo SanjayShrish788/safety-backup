@@ -399,25 +399,12 @@ class MainWindow(QMainWindow):
         self.input_field.clear()
         self.gmail_credentials = (email, password)
         self.chat_panel.add_user_message("login [email hidden] [password hidden]")
-        self.chat_panel.add_agent_message("Logging in to Gmail...")
-        self.action_log.log("thinking", f"Gmail login requested for {email}")
-        self._set_status("● Logging in...", "#febc2e")
-
-        try:
-            from aida.engine.browser_tool import get_browser
-
-            browser = get_browser()
-            if browser.gmail_login(email, password):
-                self.chat_panel.add_agent_message("Logged in successfully! Continuing task...")
-                self.action_log.log("success", "Gmail login successful")
-            else:
-                self.chat_panel.add_error_message("Gmail login failed. Please check the credentials or complete verification in the browser.")
-                self.action_log.log("error", "Gmail login failed")
-        except Exception as exc:
-            self.chat_panel.add_error_message(f"Gmail login failed: {str(exc)[:160]}")
-            self.action_log.log("error", f"Gmail login error: {str(exc)[:240]}")
-        finally:
-            self._reset_controls()
+        self.chat_panel.add_agent_message(
+            "AIDA now uses your existing signed-in browser through the AIDA Bridge extension. "
+            "Please sign in directly in that browser tab and then continue."
+        )
+        self.action_log.log("thinking", f"Stored Gmail credentials for {email} in session only")
+        self._reset_controls()
         return True
 
     def _on_stop(self):

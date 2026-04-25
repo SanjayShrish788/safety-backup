@@ -15,6 +15,13 @@ def load_stylesheet(app: QApplication) -> None:
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("AIDA")
+    try:
+        from aida.controller.browser_server import get_server
+
+        get_server()
+        print("Browser server started")
+    except Exception as exc:
+        print(f"Browser server failed to start: {exc}")
     load_stylesheet(app)
     window = MainWindow()
     window.show()

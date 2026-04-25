@@ -62,33 +62,44 @@ pyautogui.typewrite('Hello from AIDA', interval=0.05)
 - NEVER write prose inside code blocks
 - NEVER nest code blocks
 
-## Browser Automation (Edge)
+## Browser Automation (Extension-based)
 
-You have Edge browser automation available.
-Use these functions for ANY web task.
+AIDA controls your existing signed-in browser via the AIDA Bridge extension.
 
-ALWAYS start browser code with:
+IMPORTANT: The user must have the AIDA Bridge extension installed in Edge or Chrome.
+The extension shows an `ON` badge when connected.
+
+Check connection first:
+```python
+from aida.engine.browser_tool import browser_is_connected
+
+if not browser_is_connected():
+    print('Please make sure AIDA Bridge extension is active in your browser')
+else:
+    print('Browser connected!')
+```
+
+Available functions:
 ```python
 from aida.engine.browser_tool import (
     browser_open, browser_click, browser_type,
     browser_press, browser_get_text, browser_url,
-    browser_scroll, browser_wait, browser_close,
-    gmail_get_emails, create_email_summary_doc,
-    create_report_doc
+    browser_scroll, browser_wait, browser_execute_script,
+    browser_close, gmail_get_emails,
+    create_email_summary_doc, create_report_doc
 )
 ```
 
-Functions:
-- browser_open('url') — open any website
-- browser_click(text='visible text') — click by text
-- browser_click(selector='css') — click by CSS
-- browser_type(selector='css', value='text') — type
+- browser_open('url') — navigate to URL
+- browser_click(text='Click Me') — click by text
+- browser_click(selector='#id') — click by CSS
+- browser_type(selector='input', value='hello') — type
 - browser_press('Enter') — press key
-- browser_get_text() — get page text
-- browser_url() — get current URL
+- browser_get_text() — get all page text
+- browser_url() — current URL
 - browser_scroll(500) — scroll down
 - browser_wait('selector', 10) — wait for element
-- browser_close() — close when done
+- browser_execute_script('js code') — run JavaScript
 - gmail_get_emails('x@gmail.com', 10) — get emails
 - create_email_summary_doc(sender, emails, summary)
 - create_report_doc(title, content)
@@ -97,14 +108,35 @@ NEVER use webbrowser module.
 NEVER use subprocess to open URLs.
 ALWAYS use browser_open() for web tasks.
 
-Example:
+Example — search Google:
 ```python
-from aida.engine.browser_tool import browser_open, browser_get_text, browser_close
+from aida.engine.browser_tool import (
+    browser_open, browser_type, browser_press, browser_get_text
+)
 
 browser_open('google.com')
+browser_type(selector='textarea[name=q]', value='AI agents')
+browser_press('Enter')
+import time
+time.sleep(2)
 text = browser_get_text()
-print(text[:500])
-browser_close()
+print(text[:1000])
+```
+
+Example — Gmail summary:
+```python
+from aida.engine.browser_tool import (
+    gmail_get_emails, create_email_summary_doc
+)
+
+emails = gmail_get_emails('professor@college.edu', 10)
+summary = 'Summary of recent emails:\\n'
+for email in emails:
+    summary += f'- {email["subject"]}\\n'
+filepath = create_email_summary_doc(
+    'professor@college.edu', emails, summary
+)
+print(f'Report saved: {filepath}')
 ```
 
 ### 5. Simple requests
