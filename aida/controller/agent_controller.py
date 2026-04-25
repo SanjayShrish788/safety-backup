@@ -30,6 +30,9 @@ class _Worker(QThread):
         self._prompt = prompt
 
     def run(self):
+        import sys, pathlib
+        _dbg = pathlib.Path("debug_chunks.txt").open("a", buffering=1)
+        _dbg.write(f"\n=== NEW RUN: {self._prompt!r} ===\n")
         try:
             self.action_logged.emit("thinking", "Sending prompt to LLM…")
             stream = self._engine.chat(
@@ -37,21 +40,21 @@ class _Worker(QThread):
                 display=False,
                 stream=True,
             )
+            _dbg.write(f"stream type: {type(stream)}\n")
+            count = 0
             for chunk in stream:
+                count += 1
+                _dbg.write(f"chunk #{count}: {chunk}\n")
+                _dbg.flush()
                 if self.isInterruptionRequested():
                     break
-                # DEBUG — log every chunk so we can see what's being missed
-                chunk_type = chunk.get("type", "unknown")
-                chunk_role = chunk.get("role", "")
-                chunk_content = str(chunk.get("content", ""))[:50]
-                self.action_logged.emit(
-                    "thinking",
-                    f"Chunk: role={chunk_role} type={chunk_type} content={chunk_content!r}",
-                )
                 self._handle(chunk)
+            _dbg.write(f"=== DONE: {count} chunks total ===\n")
         except Exception as exc:
+            _dbg.write(f"EXCEPTION: {type(exc).__name__}: {exc}\n")
             self._handle_error(exc)
         finally:
+            _dbg.close()
             self.task_finished.emit()
 
     def _get_clean_error_message(self, exc: Exception) -> str:
@@ -88,12 +91,19 @@ class _Worker(QThread):
             self.rate_limit_hit.emit()
 
     def _handle(self, chunk: dict):
-        ctype  = chunk.get("type", "")
-        role   = chunk.get("role", "")
-        fmt    = chunk.get("format", "")
+        ctype   = chunk.get("type", "")
+        role    = chunk.get("role", "")
+        fmt     = chunk.get("format", "")
         content = chunk.get("content", "")
         is_start = chunk.get("start", False)
         is_end   = chunk.get("end",   False)
+
+        # RAW debug — visible in action log
+        self.action_logged.emit(
+            "thinking",
+            f"RAW role={role!r} type={ctype!r} start={is_start} end={is_end} "
+            f"content={str(content)[:60]!r}",
+        )
 
         # ── LLM text message ────────────────────────────────────────────────
         if role == "assistant" and ctype == "message":
