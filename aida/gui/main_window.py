@@ -13,9 +13,8 @@ from aida.controller.agent_controller import AgentController
 
 _MODEL_SHORT_NAMES = {
     "gemini/gemini-2.5-flash":      "Gemini 2.5 Flash",
-    "gemini/gemini-2.5-flash-lite": "Gemini 2.5 Flash-Lite",
+    "gemini/gemini-2.5-flash-lite": "Gemini 2.5 Flash Lite",
     "gemini/gemma-4-31b-it":        "Gemma 4 31B",
-    "gemini/gemma-4-26b-a4b-it":    "Gemma 4 26B MoE",
 }
 
 _GEMMA_TOAST = (

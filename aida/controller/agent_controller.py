@@ -46,38 +46,38 @@ class _Worker(QThread):
         finally:
             self.task_finished.emit()
 
+    def _get_clean_error_message(self, exc: Exception) -> str:
+        error_str = str(exc).lower()
+
+        if ("ratelimit" in error_str or "rate_limit" in error_str
+                or "429" in error_str or "resource_exhausted" in error_str
+                or "quota" in error_str):
+            return "⚠ Rate limit reached. Switch to Flash Lite in Settings for unlimited quota."
+
+        if ("midstream" in error_str or "fallback" in error_str):
+            return "⚠ Rate limit reached. Please wait or switch to Flash Lite in Settings."
+
+        if ("authentication" in error_str or "api_key" in error_str
+                or "401" in error_str):
+            return "⚠ Invalid API key. Please check Settings."
+
+        if ("connection" in error_str or "network" in error_str
+                or "timeout" in error_str):
+            return "⚠ Connection error. Check your internet."
+
+        return "⚠ Unexpected error. Check action log for details."
+
     def _handle_error(self, exc: Exception):
-        """Map LiteLLM / network exceptions to clean user-facing messages."""
         full = str(exc)
-        try:
-            import litellm
-            if isinstance(exc, litellm.RateLimitError):
-                self.action_logged.emit("error", f"Rate limit detail: {full[:200]}")
-                self.error_occurred.emit("⚠ Rate limit reached (429). Too many requests — please wait 30 seconds and try again.")
-                self.rate_limit_hit.emit()
-                return
-            if isinstance(exc, litellm.AuthenticationError):
-                self.action_logged.emit("error", f"Auth error detail: {full[:200]}")
-                self.error_occurred.emit("⚠ Authentication failed. Check your API key in Settings.")
-                return
-            if isinstance(exc, litellm.APIConnectionError):
-                self.action_logged.emit("error", f"Connection error detail: {full[:200]}")
-                self.error_occurred.emit("⚠ Could not reach the API. Check your internet connection.")
-                return
-            if isinstance(exc, litellm.BadRequestError):
-                self.action_logged.emit("error", f"Bad request detail: {full[:200]}")
-                self.error_occurred.emit("⚠ The request was rejected by the API. Try rephrasing your prompt.")
-                return
-            if isinstance(exc, litellm.APIError):
-                self.action_logged.emit("error", f"API error detail: {full[:200]}")
-                self.error_occurred.emit(f"⚠ API error: {type(exc).__name__}. Check the action log for details.")
-                return
-        except ImportError:
-            pass
-        # Generic fallback — strip noisy JSON if present
-        short = full.split("\n")[0][:160]
-        self.action_logged.emit("error", f"Error detail: {full[:300]}")
-        self.error_occurred.emit(f"⚠ Unexpected error: {short}")
+        self.action_logged.emit("error", f"Error detail: {full[:400]}")
+        clean = self._get_clean_error_message(exc)
+        self.error_occurred.emit(clean)
+        error_str = str(exc).lower()
+        if ("ratelimit" in error_str or "rate_limit" in error_str
+                or "429" in error_str or "resource_exhausted" in error_str
+                or "quota" in error_str or "midstream" in error_str
+                or "fallback" in error_str):
+            self.rate_limit_hit.emit()
 
     def _handle(self, chunk: dict):
         ctype  = chunk.get("type", "")

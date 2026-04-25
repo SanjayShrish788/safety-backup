@@ -13,13 +13,12 @@ load_dotenv()
 _ENV_PATH = pathlib.Path(__file__).resolve().parents[2] / ".env"
 
 _MODELS = [
-    ("Gemini 2.5 Flash (recommended)",     "gemini/gemini-2.5-flash"),
-    ("Gemini 2.5 Flash-Lite (high quota)", "gemini/gemini-2.5-flash-lite"),
-    ("Gemma 4 31B ⚠ (experimental)",       "gemini/gemma-4-31b-it"),
-    ("Gemma 4 26B MoE ⚠ (experimental)",   "gemini/gemma-4-26b-a4b-it"),
+    ("Gemini 2.5 Flash (recommended)",          "gemini/gemini-2.5-flash"),
+    ("Gemini 2.5 Flash Lite (unlimited quota)", "gemini/gemini-2.5-flash-lite"),
+    ("Gemma 4 31B ⚠ (experimental)",            "gemini/gemma-4-31b-it"),
 ]
 
-_GEMMA_IDS = {"gemini/gemma-4-31b-it", "gemini/gemma-4-26b-a4b-it"}
+_GEMMA_IDS = {"gemini/gemma-4-31b-it"}
 
 _GEMMA_WARNING = (
     "⚠  Experimental — tool calling may be unreliable. "
