@@ -4,6 +4,15 @@ let ws = null;
 let isConnected = false;
 let reconnectTimer = null;
 let isConnecting = false;
+let retryCount = 0;
+
+const FAST_RETRY_MS = 2000;
+const SLOW_RETRY_MS = 5000;
+const FAST_RETRY_LIMIT = 15;
+
+function getRetryDelay() {
+  return retryCount < FAST_RETRY_LIMIT ? FAST_RETRY_MS : SLOW_RETRY_MS;
+}
 
 // -- Connection -------------------------------------------------
 
@@ -22,8 +31,9 @@ function connect() {
     ws.onopen = () => {
       isConnecting = false;
       isConnected = true;
+      retryCount = 0;
       updateBadge(true);
-      console.log("AIDA: Connected");
+      console.log("AIDA: Connected!");
     };
 
     ws.onclose = () => {
@@ -31,13 +41,14 @@ function connect() {
       isConnected = false;
       ws = null;
       updateBadge(false);
-      reconnectTimer = setTimeout(connect, 5000);
+      retryCount += 1;
+      const delay = getRetryDelay();
+      console.log(`AIDA: Disconnected. Retry in ${delay / 1000}s (attempt ${retryCount})`);
+      reconnectTimer = setTimeout(connect, delay);
     };
 
     ws.onerror = () => {
       isConnecting = false;
-      isConnected = false;
-      updateBadge(false);
       // onclose will handle reconnect.
     };
 
@@ -54,12 +65,13 @@ function connect() {
           );
         }
       } catch (e) {
-        console.error("AIDA: Message error", e);
+        console.error("AIDA message error:", e);
       }
     };
   } catch (e) {
     isConnecting = false;
-    reconnectTimer = setTimeout(connect, 5000);
+    retryCount += 1;
+    reconnectTimer = setTimeout(connect, getRetryDelay());
   }
 }
 
@@ -296,4 +308,4 @@ function updateBadge(connected) {
 
 // -- Start ------------------------------------------------------
 
-setTimeout(connect, 1000);
+connect();
