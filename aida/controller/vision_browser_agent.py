@@ -51,19 +51,32 @@ class VisionBrowserAgent(QObject):
         )
         self._thread.start()
 
+    def run_task_sync(self, task: str) -> str:
+        if self._running:
+            return "Another browser task is running."
+        return self._run_task(task, emit_signals=False)
+
     def stop(self):
         self._running = False
 
     def _take_screenshot(self) -> Optional[str]:
-        try:
-            result = self._get_server().execute("screenshot", timeout=10)
-            screenshot_b64 = result.get("screenshot")
-            if screenshot_b64:
-                self.screenshot_taken.emit(screenshot_b64)
-            return screenshot_b64
-        except Exception as exc:
-            self.error_occurred.emit(f"Screenshot failed: {exc}")
-            return None
+        server = self._get_server()
+        if not server.is_connected():
+            raise Exception(
+                "BROWSER_NOT_CONNECTED:\n"
+                "The AIDA Bridge extension is not connected.\n"
+                "Please:\n"
+                "1. Open Edge browser\n"
+                "2. Go to edge://extensions/\n"
+                "3. Make sure AIDA Bridge shows green ON badge\n"
+                "4. Try your command again"
+            )
+
+        result = server.execute("screenshot", timeout=10)
+        screenshot_b64 = result.get("screenshot", "")
+        if screenshot_b64:
+            self.screenshot_taken.emit(screenshot_b64)
+        return screenshot_b64
 
     def _ask_vision_model(
         self,
@@ -166,11 +179,12 @@ Rules:
         except Exception as exc:
             return {"action": "error", "message": f"Vision API error: {exc}"}
 
-    def _execute_action(self, action: dict) -> bool:
+    def _execute_action(self, action: dict, emit_signals: bool = True) -> tuple[bool, str | None]:
         server = self._get_server()
         action_type = action.get("action")
         desc = action.get("description", action_type)
-        self.action_taken.emit(f"→ {desc}")
+        if emit_signals:
+            self.action_taken.emit(f"→ {desc}")
 
         try:
             if action_type == "click":
@@ -197,36 +211,65 @@ Rules:
                 server.execute("new_tab", {"url": action.get("url", "about:blank")})
                 time.sleep(2)
             elif action_type == "done":
-                self.task_complete.emit(action.get("result", "Task completed"))
-                return False
+                result = action.get("result", "Task completed")
+                if emit_signals:
+                    self.task_complete.emit(result)
+                return False, result
             elif action_type == "error":
-                self.error_occurred.emit(action.get("message", "Unknown error"))
-                return False
-            return True
+                message = action.get("message", "Unknown error")
+                if emit_signals:
+                    self.error_occurred.emit(message)
+                return False, message
+            return True, None
         except Exception as exc:
-            self.error_occurred.emit(f"Action failed: {str(exc)[:100]}")
-            return False
+            message = f"Action failed: {str(exc)[:100]}"
+            if emit_signals:
+                self.error_occurred.emit(message)
+            return False, message
 
     def _execute_task(self, task: str):
+        self._run_task(task, emit_signals=True)
+
+    def _run_task(self, task: str, emit_signals: bool) -> str:
         self._running = True
         history: list[str] = []
         step = 0
-        self.message_update.emit(f"Starting browser task: {task}")
+        final_result = "Browser task stopped."
+        if emit_signals:
+            self.message_update.emit(f"Starting browser task: {task}")
 
         if not self.is_browser_connected():
-            self.error_occurred.emit(
-                "⚠️ AIDA Bridge extension not connected. Please install the extension in Edge and make sure it shows 'ON' badge."
+            final_result = (
+                "BROWSER_NOT_CONNECTED:\n"
+                "The AIDA Bridge extension is not connected.\n"
+                "Please:\n"
+                "1. Open Edge browser\n"
+                "2. Go to edge://extensions/\n"
+                "3. Make sure AIDA Bridge shows green ON badge\n"
+                "4. Try your command again"
             )
+            if emit_signals:
+                self.error_occurred.emit(final_result)
             self._running = False
-            return
+            return final_result
 
         while self._running and step < self.max_steps:
             step += 1
-            self.action_taken.emit(f"Step {step}/{self.max_steps}")
+            if emit_signals:
+                self.action_taken.emit(f"Step {step}/{self.max_steps}")
 
-            screenshot = self._take_screenshot()
+            try:
+                screenshot = self._take_screenshot()
+            except Exception as exc:
+                final_result = str(exc)
+                if emit_signals:
+                    self.error_occurred.emit(final_result)
+                break
+
             if not screenshot:
-                self.error_occurred.emit("Failed to take screenshot")
+                final_result = "Failed to take screenshot"
+                if emit_signals:
+                    self.error_occurred.emit(final_result)
                 break
 
             try:
@@ -234,19 +277,24 @@ Rules:
             except Exception:
                 current_url = ""
 
-            self.action_taken.emit("● Analyzing screenshot...")
+            if emit_signals:
+                self.action_taken.emit("● Analyzing screenshot...")
             action = self._ask_vision_model(task, screenshot, history, current_url)
             desc = action.get("description", action.get("action", ""))
             history.append(desc)
 
-            if not self._execute_action(action):
+            should_continue, action_result = self._execute_action(action, emit_signals=emit_signals)
+            if action_result:
+                final_result = action_result
+            if not should_continue:
                 break
 
             time.sleep(0.5)
 
         if step >= self.max_steps and self._running:
-            self.task_complete.emit(
-                f"Reached maximum steps ({self.max_steps}). Task may be incomplete."
-            )
+            final_result = f"Reached maximum steps ({self.max_steps}). Task may be incomplete."
+            if emit_signals:
+                self.task_complete.emit(final_result)
 
         self._running = False
+        return final_result

@@ -19,6 +19,7 @@ class BrowserServer:
         self._loop = None
         self._thread = None
         self._connected = False
+        self._started = False
         self._responses: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._screenshot_callback: Callable[[str], None] | None = None
@@ -28,8 +29,6 @@ class BrowserServer:
             return
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        time.sleep(1)
-        print(f"Extension server ready on ws://{self.host}:{self.port}")
 
     def _run(self):
         self._loop = asyncio.new_event_loop()
@@ -38,6 +37,8 @@ class BrowserServer:
 
     async def _serve(self):
         async with websockets.serve(self._handle, self.host, self.port):
+            self._started = True
+            print(f"Extension server ready on ws://{self.host}:{self.port}")
             await asyncio.Future()
 
     async def _handle(self, websocket):
@@ -101,11 +102,21 @@ class BrowserServer:
 
 
 _server: BrowserServer | None = None
+_server_lock = threading.Lock()
 
 
 def get_server() -> BrowserServer:
     global _server
-    if _server is None:
-        _server = BrowserServer()
-        _server.start()
+    with _server_lock:
+        if _server is None:
+            _server = BrowserServer()
+            _server.start()
+            # Wait up to 5 seconds for the websocket server to bind.
+            for _ in range(10):
+                if _server._started:
+                    break
+                time.sleep(0.5)
+            if not _server._started:
+                _server = None
+                raise RuntimeError("Browser server failed to start within 5 seconds")
     return _server

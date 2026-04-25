@@ -21,10 +21,13 @@ def main():
         try:
             from aida.controller.vision_browser import get_server
 
-            get_server()
-            print("Browser server ready")
-        except Exception as exc:
-            print(f"Browser server: {exc}")
+            server = get_server()
+            print(
+                "Browser server ready - "
+                f"Extension connected: {server.is_connected()}"
+            )
+        except Exception as e:
+            print(f"Browser server error: {e}")
 
     browser_thread = threading.Thread(
         target=start_browser_server,
