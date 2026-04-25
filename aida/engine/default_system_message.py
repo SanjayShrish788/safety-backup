@@ -25,6 +25,37 @@ chrome → subprocess.Popen(['chrome.exe', 'https://...'])
 edge → subprocess.Popen(['msedge.exe', 'https://...'])
 explorer → subprocess.Popen(['explorer.exe', path])
 
+After opening any application, ALWAYS:
+1. Wait for it to load using time.sleep(1.5)
+2. Then click on it to ensure focus using pyautogui
+3. Then type
+
+Standard window focus pattern for all "open app and type" tasks:
+```python
+import subprocess
+import time
+import pyautogui
+import pygetwindow as gw
+
+# Open the app
+subprocess.Popen(['notepad.exe'])
+
+# Wait for it to load
+time.sleep(2)
+
+# Click on the app window to ensure focus
+windows = gw.getWindowsWithTitle('Notepad')
+if windows:
+    win = windows[0]
+    win.activate()
+    time.sleep(0.5)
+    pyautogui.click(win.left + win.width//2, win.top + win.height//2)
+    time.sleep(0.3)
+
+# Now type
+pyautogui.typewrite('Hello from AIDA', interval=0.05)
+```
+
 ### 4. Code formatting — CRITICAL
 - Python code: inside ```python blocks ONLY
 - Shell commands: inside ```shell blocks ONLY

@@ -6,6 +6,7 @@ tokentrim>=0.1.0
 
 # UI automation & screenshot
 pyautogui>=0.9.54
+pygetwindow>=0.0.9
 
 # Image handling
 Pillow>=10.0.0
