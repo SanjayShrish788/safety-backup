@@ -1,8 +1,8 @@
 """Action log — timestamped, colour-coded event feed."""
 from datetime import datetime
+import html
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QTextEdit
-from PyQt6.QtGui import QTextCursor, QColor
-from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextCursor
 
 _MAX_ENTRIES = 500
 
@@ -41,30 +41,28 @@ class ActionLog(QWidget):
         layout.addWidget(self._text)
 
     def log(self, event_type: str, message: str):
-        """Append one line: [HH:MM:SS] <icon> <message>."""
+        """Append one visual entry: [HH:MM:SS] <icon> <message>."""
         icon, color = _ICONS.get(event_type, _ICONS["info"])
         timestamp = datetime.now().strftime("%H:%M:%S")
+        escaped = html.escape(message)
+        is_code_like = (
+            message.startswith(("Code:", "Output:", "Error detail:"))
+            or "\n" in message
+        )
+        font = '"Cascadia Code", "Consolas", monospace' if is_code_like else '"Segoe UI", sans-serif'
 
         cursor = self._text.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
-
-        # Timestamp — muted
-        fmt_ts = self._text.currentCharFormat()
-        fmt_ts.setForeground(QColor("#6b6b75"))
-        cursor.setCharFormat(fmt_ts)
-        cursor.insertText(f"[{timestamp}] ")
-
-        # Icon — coloured
-        fmt_icon = self._text.currentCharFormat()
-        fmt_icon.setForeground(QColor(color))
-        cursor.setCharFormat(fmt_icon)
-        cursor.insertText(f"{icon} ")
-
-        # Message — primary text
-        fmt_msg = self._text.currentCharFormat()
-        fmt_msg.setForeground(QColor("#e4e4e7"))
-        cursor.setCharFormat(fmt_msg)
-        cursor.insertText(f"{message}\n")
+        cursor.insertHtml(
+            f"""
+            <div style="border-left: 3px solid {color}; padding: 5px 0 5px 8px; margin: 3px 0;">
+              <span style="color:#6b6b75; font-family:'Cascadia Code','Consolas',monospace;">[{timestamp}]</span>
+              <span style="color:{color}; font-family:'Cascadia Code','Consolas',monospace;"> {icon} </span>
+              <span style="color:#e4e4e7; font-family:{font}; white-space:pre-wrap;">{escaped}</span>
+            </div>
+            """
+        )
+        cursor.insertBlock()
 
         self._text.setTextCursor(cursor)
         self._text.ensureCursorVisible()
