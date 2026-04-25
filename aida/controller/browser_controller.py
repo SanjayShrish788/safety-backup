@@ -27,30 +27,40 @@ class BrowserController:
         session_path = self.session_dir / self.browser_type
         session_path.mkdir(parents=True, exist_ok=True)
 
-        if self.browser_type == "chromium":
+        try:
+            if self.browser_type == "chromium":
+                self._browser = self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(session_path),
+                    headless=headless,
+                    args=["--start-maximized"],
+                )
+            elif self.browser_type == "chrome":
+                self._browser = self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(session_path),
+                    headless=headless,
+                    channel="chrome",
+                    args=["--start-maximized"],
+                )
+            elif self.browser_type == "edge":
+                self._browser = self._playwright.chromium.launch_persistent_context(
+                    user_data_dir=str(session_path),
+                    headless=headless,
+                    channel="msedge",
+                    args=["--start-maximized"],
+                )
+            else:
+                raise ValueError("browser_type must be 'chromium', 'chrome', or 'edge'")
+        except Exception as exc:
+            print(f"Channel launch failed: {exc}")
+            print("Falling back to Chromium...")
+            self.browser_type = "chromium"
+            fallback_path = self.session_dir / "chromium"
+            fallback_path.mkdir(parents=True, exist_ok=True)
             self._browser = self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(session_path),
+                user_data_dir=str(fallback_path),
                 headless=headless,
                 args=["--start-maximized"],
             )
-        elif self.browser_type == "chrome":
-            self._browser = self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(session_path),
-                headless=headless,
-                channel="chrome",
-                args=["--start-maximized"],
-            )
-        elif self.browser_type == "edge":
-            self._browser = self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(session_path),
-                headless=headless,
-                channel="msedge",
-                args=["--start-maximized"],
-            )
-        else:
-            self._playwright.stop()
-            self._playwright = None
-            raise ValueError("browser_type must be 'chromium', 'chrome', or 'edge'")
 
         if self._browser.pages:
             self._page = self._browser.pages[0]

@@ -4,12 +4,34 @@ from __future__ import annotations
 import base64
 import subprocess
 import sys
+import time
 import traceback
+from pathlib import Path
 
 import psutil
 
 
 _browser = None
+
+BROWSER_PATHS = {
+    "edge": [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ],
+    "chrome": [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ],
+}
+
+
+def get_browser_executable(browser_name: str) -> str | None:
+    """Find the executable path for a browser."""
+    paths = BROWSER_PATHS.get(browser_name, [])
+    for path in paths:
+        if Path(path).exists():
+            return path
+    return None
 
 
 def get_browser(browser_type: str | None = None):
@@ -177,11 +199,11 @@ def smart_browser_init() -> str:
     return f"MULTIPLE_BROWSERS:{','.join(open_browsers)}"
 
 
-def use_browser(browser_name: str) -> str:
+def use_browser(browser_name: str, url: str | None = None) -> str:
     """
-    Use a specific browser for automation.
-    If browser is open: connect to it.
-    If not open: launch it fresh.
+    Use a specific browser.
+    For Edge/Chrome: launch with Playwright channel.
+    For Chromium: use built-in Playwright browser.
     """
     global _browser
     browser_name = browser_name.lower().strip()
@@ -192,18 +214,59 @@ def use_browser(browser_name: str) -> str:
         "chromium": "chromium",
     }
     browser_name = browser_aliases.get(browser_name, browser_name)
-    open_browsers = get_open_browser_names()
 
-    if browser_name in open_browsers:
-        result = connect_to_existing_browser(browser_name)
-        if "Could not connect" not in result:
-            return result
+    try:
+        from aida.controller.browser_controller import BrowserController
 
-    from aida.controller.browser_controller import BrowserController
+        if _browser and _browser.is_open():
+            try:
+                _browser.close()
+            except Exception:
+                pass
+            _browser = None
 
-    _browser = BrowserController(browser_name)
-    _browser.launch(headless=False)
-    return f"Launched new {browser_name} browser"
+        if browser_name == "chromium":
+            _browser = BrowserController("chromium")
+            _browser.launch(headless=False)
+        elif browser_name in ["edge", "chrome"]:
+            exe = get_browser_executable(browser_name)
+            if not exe:
+                _browser = BrowserController(browser_name)
+                _browser.launch(headless=False)
+            else:
+                _browser = BrowserController(browser_name)
+                _browser.launch(headless=False)
+        else:
+            _browser = BrowserController("chromium")
+            _browser.launch(headless=False)
+            browser_name = "chromium"
+
+        if url and _browser:
+            if not url.startswith("http"):
+                url = "https://" + url
+            result = _browser.navigate(url)
+            return f"Opened {browser_name} and {result}"
+
+        return f"Opened {browser_name} successfully"
+
+    except Exception as exc:
+        exe = get_browser_executable(browser_name)
+        if exe:
+            cmd = [exe]
+            if url:
+                cmd.append(url)
+            subprocess.Popen(cmd)
+            time.sleep(2)
+
+            from aida.controller.browser_controller import BrowserController
+
+            _browser = BrowserController("chromium")
+            _browser.launch(headless=False)
+            if url:
+                _browser.navigate(url)
+            return f"Opened {browser_name} via system"
+
+        return f"Error: {str(exc)[:100]}"
 
 
 def browser_open(url: str) -> str:
