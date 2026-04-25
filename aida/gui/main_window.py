@@ -3,6 +3,7 @@ import qtawesome as qta
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QSplitter, QLabel, QPushButton, QTextEdit, QFrame,
+    QDockWidget, QInputDialog, QScrollArea,
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
@@ -11,6 +12,12 @@ from aida.gui.chat_panel import ChatPanel
 from aida.gui.screenshot_viewer import ScreenshotViewer
 from aida.gui.action_log import ActionLog
 from aida.controller.agent_controller import AgentController
+from aida.controller.teach_mode import (
+    TeachModeRecorder,
+    delete_workflow,
+    list_workflows,
+    load_workflow,
+)
 
 _MODEL_SHORT_NAMES = {
     "gpt-4o-mini":               "GPT-4o Mini",
@@ -65,6 +72,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("AIDA — AI-Powered Intelligent Desktop Agent")
         self.resize(1200, 800)
+        self.teach_recorder = TeachModeRecorder()
         self._center()
         self._build_ui()
         self._build_controller()
@@ -81,7 +89,7 @@ class MainWindow(QMainWindow):
         self.controller.message_chunk.connect(self._on_message_chunk)
         self.controller.message_complete.connect(self._on_message_complete)
         self.controller.screenshot_taken.connect(self.screenshot_viewer.update_screenshot)
-        self.controller.action_logged.connect(self.action_log.log)
+        self.controller.action_logged.connect(self._on_action_logged)
         self.controller.code_executing.connect(
             lambda code: self.action_log.log("action", f"Code: {code[:80].strip()}…")
         )
@@ -109,6 +117,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._build_topbar())
         layout.addWidget(self._build_main_area(), stretch=1)
         layout.addWidget(self._build_bottombar())
+        self._build_workflows_dock()
+        self._recording_pulse_on = False
+        self._recording_timer = QTimer(self)
+        self._recording_timer.setInterval(500)
+        self._recording_timer.timeout.connect(self._pulse_recording_indicator)
 
     def _build_shortcuts(self):
         stop_shortcut = QShortcut(QKeySequence("Esc"), self)
@@ -138,6 +151,29 @@ class MainWindow(QMainWindow):
             "padding: 4px 12px; font-size: 12px; }"
         )
 
+        self.recording_indicator = QLabel("● Recording")
+        self.recording_indicator.setStyleSheet(
+            "color: #ff5f57; font-size: 12px; font-weight: 700; background: transparent;"
+        )
+        self.recording_indicator.setVisible(False)
+
+        self.teach_btn = QPushButton("Teach")
+        self.teach_btn.setObjectName("quickCommandButton")
+        self.teach_btn.setCheckable(True)
+        self.teach_btn.setFixedHeight(30)
+        self.teach_btn.clicked.connect(self._toggle_teach_mode)
+
+        self.save_workflow_btn = QPushButton("Save Workflow")
+        self.save_workflow_btn.setObjectName("quickCommandButton")
+        self.save_workflow_btn.setFixedHeight(30)
+        self.save_workflow_btn.setVisible(False)
+        self.save_workflow_btn.clicked.connect(self._save_workflow)
+
+        self.workflows_btn = QPushButton("Workflows")
+        self.workflows_btn.setObjectName("quickCommandButton")
+        self.workflows_btn.setFixedHeight(30)
+        self.workflows_btn.clicked.connect(self._toggle_workflows_dock)
+
         self.settings_btn = QPushButton()
         self.settings_btn.setObjectName("iconButton")
         self.settings_btn.setIcon(qta.icon("fa5s.cog", color="#a0a0a8"))
@@ -147,6 +183,10 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(title)
         layout.addStretch()
+        layout.addWidget(self.recording_indicator)
+        layout.addWidget(self.teach_btn)
+        layout.addWidget(self.save_workflow_btn)
+        layout.addWidget(self.workflows_btn)
         layout.addWidget(self.status_pill)
         layout.addWidget(self.settings_btn)
         return bar
@@ -239,7 +279,81 @@ class MainWindow(QMainWindow):
         layout.addLayout(input_row)
         return bar
 
+    def _build_workflows_dock(self):
+        self.workflow_dock = QDockWidget("Workflows", self)
+        self.workflow_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.workflow_dock.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetMovable
+        )
+        self.workflow_dock.setMinimumWidth(260)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border: none; background: #141417; }")
+
+        self.workflow_list = QWidget()
+        self.workflow_list_layout = QVBoxLayout(self.workflow_list)
+        self.workflow_list_layout.setContentsMargins(10, 10, 10, 10)
+        self.workflow_list_layout.setSpacing(8)
+        self.workflow_list_layout.addStretch()
+        scroll.setWidget(self.workflow_list)
+
+        self.workflow_dock.setWidget(scroll)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.workflow_dock)
+        self.workflow_dock.hide()
+        self._refresh_workflows()
+
+    def _refresh_workflows(self):
+        while self.workflow_list_layout.count() > 1:
+            item = self.workflow_list_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+        workflows = list_workflows()
+        if not workflows:
+            empty = QLabel("No saved workflows")
+            empty.setStyleSheet("color: #6b6b75; padding: 8px;")
+            self.workflow_list_layout.insertWidget(0, empty)
+            return
+
+        for path in workflows:
+            try:
+                workflow = load_workflow(path)
+                name = workflow.get("name", path.stem)
+            except Exception:
+                name = path.stem
+
+            row = QFrame()
+            row.setStyleSheet(
+                "QFrame { background-color: #1a1a1f; border: 1px solid #26262b; border-radius: 8px; }"
+            )
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(8, 6, 8, 6)
+            layout.setSpacing(6)
+
+            label = QLabel(name)
+            label.setStyleSheet("color: #e4e4e7;")
+
+            replay = QPushButton("Replay")
+            replay.setObjectName("quickCommandButton")
+            replay.clicked.connect(lambda checked=False, p=path: self._replay_workflow(p))
+
+            delete = QPushButton("Delete")
+            delete.setObjectName("quickCommandButton")
+            delete.clicked.connect(lambda checked=False, p=path: self._delete_workflow(p))
+
+            layout.addWidget(label, stretch=1)
+            layout.addWidget(replay)
+            layout.addWidget(delete)
+            self.workflow_list_layout.insertWidget(self.workflow_list_layout.count() - 1, row)
+
     # ── Slots ─────────────────────────────────────────────────────────────
+    def _on_action_logged(self, event_type: str, message: str):
+        self.action_log.log(event_type, message)
+        self.teach_recorder.record("action", f"{event_type}: {message}")
+
     def _on_run(self):
         text = self.input_field.toPlainText().strip()
         if not text or self.controller.is_running:
@@ -249,6 +363,7 @@ class MainWindow(QMainWindow):
         self.chat_panel.add_user_message(text)
         self.chat_panel.show_typing_indicator()
         self.action_log.log("action", f"Task: {text}")
+        self.teach_recorder.record("user_prompt", text)
 
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
@@ -269,6 +384,64 @@ class MainWindow(QMainWindow):
             return
         self.input_field.setPlainText(text)
         self._on_run()
+
+    def _toggle_teach_mode(self, checked: bool):
+        self.teach_recorder.set_enabled(checked)
+        self.save_workflow_btn.setVisible(checked)
+        self.recording_indicator.setVisible(checked)
+        if checked:
+            self._recording_timer.start()
+            self.action_log.log("thinking", "Teach Mode recording started")
+        else:
+            self._recording_timer.stop()
+            self.recording_indicator.setStyleSheet(
+                "color: #ff5f57; font-size: 12px; font-weight: 700; background: transparent;"
+            )
+            self.action_log.log("thinking", "Teach Mode recording stopped")
+
+    def _pulse_recording_indicator(self):
+        self._recording_pulse_on = not self._recording_pulse_on
+        color = "#ff5f57" if self._recording_pulse_on else "#7a2f2b"
+        self.recording_indicator.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: 700; background: transparent;"
+        )
+
+    def _save_workflow(self):
+        if not self.teach_recorder.steps:
+            self.action_log.log("error", "No workflow steps recorded")
+            return
+        name, ok = QInputDialog.getText(self, "Save Workflow", "Workflow name:")
+        if not ok or not name.strip():
+            return
+        path = self.teach_recorder.save(name.strip())
+        self.action_log.log("success", f"Workflow saved: {path.name}")
+        self._refresh_workflows()
+        self.workflow_dock.show()
+
+    def _toggle_workflows_dock(self):
+        self.workflow_dock.setVisible(not self.workflow_dock.isVisible())
+        if self.workflow_dock.isVisible():
+            self._refresh_workflows()
+
+    def _replay_workflow(self, path):
+        if self.controller.is_running:
+            return
+        workflow = load_workflow(path)
+        prompts = [
+            step.get("content", "")
+            for step in workflow.get("steps", [])
+            if step.get("type") == "user_prompt" and step.get("content")
+        ]
+        if not prompts:
+            self.action_log.log("error", "Workflow has no prompt to replay")
+            return
+        self.input_field.setPlainText(prompts[0])
+        self._on_run()
+
+    def _delete_workflow(self, path):
+        delete_workflow(path)
+        self.action_log.log("success", f"Workflow deleted: {path.name}")
+        self._refresh_workflows()
 
     def _on_message_started(self):
         self.chat_panel.hide_typing_indicator()
