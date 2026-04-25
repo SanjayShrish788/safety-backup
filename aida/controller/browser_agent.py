@@ -1,7 +1,9 @@
 """
-Atlas-style vision browser agent for AIDA.
-Uses Playwright + GPT-4o vision loop.
-No extensions needed.
+Browser agent for AIDA.
+Uses Playwright DOM automation + LLM text extraction.
+
+Connects to user's REAL Edge browser via CDP (keeps logins).
+Uses DIRECT DOM manipulation instead of unreliable vision loop.
 """
 
 import os
@@ -9,7 +11,8 @@ import sys
 import time
 import base64
 import json
-import threading
+import subprocess
+import concurrent.futures
 import litellm
 from pathlib import Path
 from typing import Callable, Optional
@@ -17,255 +20,292 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_browser = None
 _context = None
 _page = None
 _playwright_inst = None
-_lock = threading.Lock()
 
-# Use the browser type that worked in Step 2
-# Set to 'msedge' if Edge worked, 'chromium' if not
-BROWSER_TYPE = 'msedge'  # change to 'chromium' if needed
+CDP_PORT = 9222
 
-SESSION_DIR = Path('aida/browser_sessions/main')
+EDGE_PATH = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+if not Path(EDGE_PATH).exists():
+    EDGE_PATH = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+
+EDGE_USER_DATA = str(
+    Path(os.environ.get('LOCALAPPDATA', '')) /
+    'Microsoft' / 'Edge' / 'User Data'
+)
+
+# ── Thread setup ─────────────────────────────────────────
+
+def _init_pw_thread():
+    import asyncio
+    if sys.platform == 'win32':
+        asyncio.set_event_loop_policy(
+            asyncio.WindowsProactorEventLoopPolicy()
+        )
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+_pw_executor = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1,
+    thread_name_prefix="playwright",
+    initializer=_init_pw_thread
+)
+
+def _submit(fn, *args, timeout=300, **kwargs):
+    future = _pw_executor.submit(fn, *args, **kwargs)
+    return future.result(timeout=timeout)
 
 
-def _launch_browser():
-    """Launch browser. Called once, reused."""
-    global _context, _page, _playwright_inst
+# ── Browser connection (PW thread only) ──────────────────
+
+def _launch_edge_with_debug():
+    """Kill Edge, relaunch with remote debugging port."""
+    subprocess.run(
+        ['taskkill', '/f', '/im', 'msedge.exe'],
+        capture_output=True
+    )
+    time.sleep(2)
+    subprocess.Popen([
+        EDGE_PATH,
+        f'--remote-debugging-port={CDP_PORT}',
+        '--restore-last-session',
+        f'--user-data-dir={EDGE_USER_DATA}',
+    ])
+    time.sleep(3)
+    print(f"[browser] Edge relaunched with debug port {CDP_PORT}")
+
+
+def _ensure_connected():
+    """Ensure we have a live CDP connection to Edge."""
+    global _browser, _context, _playwright_inst
+
+    # Already connected?
+    if _browser is not None and _context is not None:
+        try:
+            # Test the connection is alive
+            _ = _context.pages
+            return
+        except Exception:
+            # Connection died, reconnect
+            _browser = None
+            _context = None
+            try:
+                if _playwright_inst:
+                    _playwright_inst.stop()
+            except Exception:
+                pass
+            _playwright_inst = None
 
     from playwright.sync_api import sync_playwright
 
-    SESSION_DIR.mkdir(parents=True, exist_ok=True)
     _playwright_inst = sync_playwright().start()
 
-    try:
-        if BROWSER_TYPE == 'msedge':
-            _context = _playwright_inst.chromium\
-                .launch_persistent_context(
-                    user_data_dir=str(SESSION_DIR),
-                    channel='msedge',
-                    headless=False,
-                    args=['--start-maximized',
-                          '--no-sandbox'],
-                    viewport=None
-                )
-        else:
-            _context = _playwright_inst.chromium\
-                .launch_persistent_context(
-                    user_data_dir=str(SESSION_DIR),
-                    headless=False,
-                    args=['--start-maximized'],
-                    viewport=None
-                )
-    except Exception as e:
-        # Fallback to chromium
-        print(f"Primary browser failed ({e}), "
-              f"using Chromium")
-        _context = _playwright_inst.chromium\
-            .launch_persistent_context(
-                user_data_dir=str(SESSION_DIR),
-                headless=False,
-                args=['--start-maximized'],
-                viewport=None
+    connected = False
+    for attempt in range(2):
+        try:
+            _browser = _playwright_inst.chromium.connect_over_cdp(
+                f'http://localhost:{CDP_PORT}',
+                timeout=5000
             )
+            connected = True
+            break
+        except Exception:
+            if attempt == 0:
+                print("[browser] Relaunching Edge with debug port...")
+                _launch_edge_with_debug()
 
-    _page = _context.pages[0] \
-            if _context.pages \
-            else _context.new_page()
+    if not connected:
+        raise RuntimeError("Could not connect to Edge")
 
-    print(f"Browser ready: {_page.url}")
+    if _browser.contexts:
+        _context = _browser.contexts[0]
+    else:
+        _context = _browser.new_context()
+
+    print("[browser] Connected to Edge")
+
+
+def _new_tab():
+    """Open a fresh tab. Returns the page."""
+    global _page
+    _ensure_connected()
+    _page = _context.new_page()
     return _page
 
 
-def get_page():
-    """Get browser page, launching if needed."""
+def _close_tab():
+    """Close the current AIDA tab (not the browser)."""
     global _page
-
-    with _lock:
-        if _page is not None:
-            try:
-                _ = _page.url
-                return _page
-            except Exception:
-                _page = None
-
-        return _launch_browser()
+    if _page:
+        try:
+            _page.close()
+        except Exception:
+            pass
+        _page = None
 
 
-def take_screenshot() -> str:
-    """Take screenshot, return base64 PNG."""
-    page = get_page()
+def _ensure_page():
+    global _page
+    if _page is not None:
+        try:
+            _ = _page.url
+            return _page
+        except Exception:
+            _page = None
+    return _new_tab()
+
+
+def _take_screenshot():
+    page = _ensure_page()
     img = page.screenshot(full_page=False)
     return base64.b64encode(img).decode()
 
 
-def execute_action(page, action: dict) -> str:
-    """Execute one vision agent action."""
-    a = action.get('action', '')
-    desc = action.get('description', a)
+# ── DOM-based actions (fast, reliable) ───────────────────
 
+def _navigate(url: str) -> str:
+    """Navigate to URL."""
+    page = _ensure_page()
+    if not url.startswith('http'):
+        url = 'https://' + url
+    page.goto(url, wait_until='domcontentloaded', timeout=20000)
+    time.sleep(2)
+    # Dismiss cookie/consent dialogs
+    for sel in [
+        'button:has-text("Accept all")',
+        'button:has-text("Accept")',
+        'button:has-text("I agree")',
+        'button:has-text("Agree")',
+        '[aria-label="Accept all"]',
+    ]:
+        try:
+            btn = page.locator(sel).first
+            if btn.is_visible(timeout=500):
+                btn.click()
+                time.sleep(1)
+                break
+        except Exception:
+            continue
+    return f"Navigated to {page.url}"
+
+
+def _search(query: str) -> str:
+    """Find search box on current page and search."""
+    page = _ensure_page()
+    search_selectors = [
+        'input[name="search_query"]',      # YouTube
+        'input[name="q"]',                 # Google
+        'textarea[name="q"]',              # Google new
+        'input[data-testid="search-input"]',  # GitHub
+        'input.header-search-input',       # GitHub old
+        'input[type="search"]',
+        'input[role="searchbox"]',
+        'input[role="combobox"]',
+        'input[aria-label*="earch"]',
+        'input[aria-label*="Search"]',
+        'input[placeholder*="earch"]',
+        'input[placeholder*="Search"]',
+        'input[title*="earch"]',
+    ]
+    for sel in search_selectors:
+        try:
+            el = page.locator(sel).first
+            if el.is_visible(timeout=1000):
+                el.click()
+                time.sleep(0.3)
+                el.fill(query)
+                time.sleep(0.3)
+                el.press('Enter')
+                time.sleep(3)
+                return f"Searched for '{query}' on {page.url}"
+        except Exception:
+            continue
+
+    # Fallback: use slash key (GitHub shortcut) then type
     try:
-        if a == 'navigate':
-            url = action.get('url', '')
-            if not url.startswith('http'):
-                url = 'https://' + url
-            page.goto(
-                url,
-                wait_until='domcontentloaded',
-                timeout=20000
-            )
-            time.sleep(2)
-            return f"Navigated to {url}"
+        page.keyboard.press('/')
+        time.sleep(0.5)
+        page.keyboard.type(query, delay=50)
+        time.sleep(0.3)
+        page.keyboard.press('Enter')
+        time.sleep(3)
+        return f"Searched for '{query}' on {page.url}"
+    except Exception:
+        pass
 
-        elif a == 'click':
-            x = action.get('x', 0)
-            y = action.get('y', 0)
-            page.mouse.click(x, y)
-            time.sleep(1)
-            return f"Clicked ({x},{y})"
-
-        elif a == 'type':
-            text = action.get('text', '')
-            page.keyboard.type(text, delay=50)
-            time.sleep(0.5)
-            return f"Typed: {text}"
-
-        elif a == 'press':
-            key = action.get('key', 'Enter')
-            page.keyboard.press(key)
-            time.sleep(0.8)
-            return f"Pressed {key}"
-
-        elif a == 'scroll':
-            amount = action.get('amount', 500)
-            page.mouse.wheel(0, amount)
-            time.sleep(0.8)
-            return f"Scrolled {amount}px"
-
-        elif a == 'wait':
-            secs = action.get('seconds', 2)
-            time.sleep(secs)
-            return f"Waited {secs}s"
-
-        elif a == 'extract':
-            return action.get('data', '')
-
-        elif a == 'complete':
-            return action.get('result', 'Done')
-
-        elif a == 'read_page':
-            text = page.inner_text('body')
-            return text[:3000]
-
-        else:
-            return f"Unknown action: {a}"
-
-    except Exception as e:
-        return f"Action failed: {str(e)[:100]}"
+    # Last resort: keyboard
+    page.keyboard.type(query, delay=50)
+    page.keyboard.press('Enter')
+    time.sleep(3)
+    return f"Typed and searched for '{query}'"
 
 
-def ask_gpt4o_vision(
-    task: str,
-    screenshot_b64: str,
-    history: list,
-    step: int
-) -> dict:
-    """Ask GPT-4o vision what to do next."""
+def _read_page() -> str:
+    """Read visible text from current page."""
+    page = _ensure_page()
+    text = page.inner_text('body')
+    return text[:8000]
 
-    system = """You are an AI browser agent like Atlas or Comet.
-You see browser screenshots and control the browser.
 
-Return ONLY a JSON object for the next action.
-No markdown, no explanation, just JSON.
+def _get_links() -> str:
+    """Get all links from current page."""
+    page = _ensure_page()
+    links = page.eval_on_selector_all(
+        'a[href]',
+        """els => els.slice(0, 30).map(el => ({
+            text: el.innerText.trim().substring(0, 100),
+            href: el.href
+        })).filter(l => l.text.length > 0)"""
+    )
+    return json.dumps(links, indent=2)
 
-Available actions:
-{"action":"navigate","url":"https://example.com","description":"Going to example.com"}
-{"action":"click","x":640,"y":360,"description":"Clicking search button"}
-{"action":"type","text":"hello world","description":"Typing search query"}
-{"action":"press","key":"Enter","description":"Pressing Enter to search"}
-{"action":"scroll","amount":500,"description":"Scrolling down to see more"}
-{"action":"wait","seconds":2,"description":"Waiting for page to load"}
-{"action":"read_page","description":"Reading page content"}
-{"action":"extract","data":"the text I read from page","description":"Extracting email content"}
-{"action":"complete","result":"final summary or answer","description":"Task complete"}
 
-Important rules:
-1. ONLY return JSON, absolutely nothing else
-2. x,y are pixel coordinates from top-left
-3. Click the CENTER of elements
-4. After clicking an input field, then type into it
-5. After typing in a search box, press Enter
-6. When you have all needed info, return complete
-7. For Gmail: navigate there first, wait for load
-8. Be patient - wait after navigation
-9. Read page content before extracting data
-10. Coordinates must match what you see in screenshot"""
+# ── LLM helpers (no Playwright needed) ───────────────────
 
-    messages = [{"role": "system", "content": system}]
-
-    # Add conversation history for context
-    for h in history[-6:]:
-        messages.append({
-            "role": "assistant",
-            "content": json.dumps(h['action'])
-        })
-        messages.append({
-            "role": "user",
-            "content": f"Result of action: {h['result']}"
-        })
-
-    # Current screenshot with task
-    messages.append({
-        "role": "user",
-        "content": [
-            {
-                "type": "text",
-                "text": (
-                    f"Task: {task}\n"
-                    f"Step {step} of 25.\n"
-                    f"Current URL: {get_page().url}\n"
-                    f"What is the next action? "
-                    f"Return ONLY JSON."
-                )
-            },
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:image/png;base64,{screenshot_b64}",
-                    "detail": "high"
-                }
-            }
-        ]
-    })
-
-    model = os.getenv('VISION_MODEL', 'gpt-4o')
+def _plan_task(task: str) -> dict:
+    """Use LLM to plan: what URL + search query for this task?"""
+    model = os.getenv('AIDA_MODEL', 'gpt-4o-mini')
+    api_key = os.getenv('OPENAI_API_KEY', '')
 
     response = litellm.completion(
         model=model,
-        messages=messages,
-        max_tokens=400,
-        temperature=0.1
+        api_key=api_key,
+        messages=[
+            {"role": "system", "content": """You plan browser automation steps.
+Given a task, return a JSON object with:
+- "url": the URL to navigate to (or null if already there)
+- "search_query": what to search for on the page (or null)
+- "extract_instruction": what data to extract from the page
+
+Return ONLY valid JSON, nothing else.
+
+Examples:
+Task: "Open Google"
+{"url": "https://www.google.com", "search_query": null, "extract_instruction": null}
+
+Task: "Search Google for AI agents"
+{"url": "https://www.google.com", "search_query": "AI agents", "extract_instruction": "top 5 search result titles and URLs"}
+
+Task: "Go to YouTube and find Python tutorials"
+{"url": "https://www.youtube.com", "search_query": "Python tutorials", "extract_instruction": "top 3 video titles, channel names, and URLs"}
+
+Task: "Open Gmail and check my emails"
+{"url": "https://mail.google.com", "search_query": null, "extract_instruction": "latest 5 email subjects and senders"}"""},
+            {"role": "user", "content": f"Task: {task}"}
+        ],
+        max_tokens=200,
+        temperature=0
     )
 
-    content = response.choices[0].message.content
-    content = content.strip()
-
-    # Strip markdown if present
+    content = response.choices[0].message.content.strip()
     if '```' in content:
-        parts = content.split('```')
-        for part in parts:
-            part = part.strip()
-            if part.startswith('json'):
-                part = part[4:].strip()
-            if part.startswith('{'):
-                content = part
-                break
-
-    content = content.strip()
-
-    # Validate it's JSON
+        content = content.split('```')[1]
+        if content.startswith('json'):
+            content = content[4:]
+        content = content.strip()
     if not content.startswith('{'):
-        # Try to find JSON in the response
         start = content.find('{')
         end = content.rfind('}')
         if start != -1 and end != -1:
@@ -274,6 +314,159 @@ Important rules:
     return json.loads(content)
 
 
+def _extract_answer(task: str, page_text: str, links_json: str = "") -> str:
+    """Use LLM to extract the answer from page text."""
+    model = os.getenv('AIDA_MODEL', 'gpt-4o-mini')
+    api_key = os.getenv('OPENAI_API_KEY', '')
+
+    prompt = f"""Based on the following web page content, answer the user's task.
+
+TASK: {task}
+
+PAGE CONTENT:
+{page_text[:6000]}
+"""
+    if links_json:
+        prompt += f"\nLINKS ON PAGE:\n{links_json[:2000]}\n"
+
+    prompt += "\nProvide a clear, concise answer based on the page content above."
+
+    response = litellm.completion(
+        model=model,
+        api_key=api_key,
+        messages=[
+            {"role": "system", "content":
+             "You extract information from web page text. "
+             "Give concise, factual answers based only on the content provided. "
+             "Format results nicely with numbered lists when appropriate."},
+            {"role": "user", "content": prompt}
+        ],
+        max_tokens=500,
+        temperature=0
+    )
+
+    return response.choices[0].message.content.strip()
+
+
+# ── Core task execution (PW thread) ─────────────────────
+
+def _browser_task_impl(task: str, max_steps: int = 25) -> str:
+    """
+    Execute a browser task using DOM automation + LLM.
+    Runs entirely in the dedicated PW thread.
+
+    Opens a new tab for the task and KEEPS IT OPEN so the
+    user can see the results in their browser.
+    """
+
+    # Open a fresh tab for this task
+    try:
+        page = _new_tab()
+        print("[browser] Opened new tab")
+    except Exception as e:
+        return f"Browser failed to connect: {e}"
+
+    # Step 1: Plan
+    print("[browser] Planning task...")
+    try:
+        plan = _plan_task(task)
+        print(f"[browser] Plan: {json.dumps(plan)}")
+    except Exception as e:
+        return f"Planning failed: {e}"
+
+    # Step 2: Navigate
+    if plan.get('url'):
+        print(f"[browser] Navigating to {plan['url']}...")
+        try:
+            result = _navigate(plan['url'])
+            print(f"[browser] {result}")
+        except Exception as e:
+            print(f"[browser] Navigation error: {e}")
+            return f"Could not navigate to {plan['url']}: {e}"
+
+    # Step 3: Search
+    if plan.get('search_query'):
+        print(f"[browser] Searching for '{plan['search_query']}'...")
+        try:
+            result = _search(plan['search_query'])
+            print(f"[browser] {result}")
+        except Exception as e:
+            print(f"[browser] Search error: {e}")
+
+    # Step 4: Read page content
+    print("[browser] Reading page content...")
+    try:
+        page_text = _read_page()
+        links = _get_links()
+        print(f"[browser] Got {len(page_text)} chars of text")
+    except Exception as e:
+        return f"Could not read page: {e}"
+
+    # Step 5: Extract answer (if asked to find specific info)
+    if plan.get('extract_instruction'):
+        print("[browser] Extracting answer...")
+        try:
+            answer = _extract_answer(task, page_text, links)
+            print("[browser] Done! Tab is open in your browser.")
+            return answer
+        except Exception as e:
+            return f"Extraction failed: {e}"
+    else:
+        # Just navigation/search — tab stays open
+        url = page.url
+        print("[browser] Done! Tab is open in your browser.")
+        return f"Done! The page is open in your browser: {url}"
+
+
+def _close_browser():
+    """Disconnect from browser (keeps Edge open)."""
+    global _browser, _context, _page, _playwright_inst
+    try:
+        if _browser:
+            _browser.close()
+        if _playwright_inst:
+            _playwright_inst.stop()
+    except Exception:
+        pass
+    _browser = None
+    _context = None
+    _page = None
+    _playwright_inst = None
+    return "Browser disconnected"
+
+
+# ── Public API (safe from asyncio / IPython) ─────────────
+
+def get_page():
+    """Get browser page, launching if needed."""
+    return _submit(_ensure_page)
+
+def take_screenshot() -> str:
+    """Take screenshot, return base64 PNG."""
+    return _submit(_take_screenshot)
+
+def execute_action(page_unused, action: dict) -> str:
+    """Execute one browser action."""
+    return _submit(_execute_action_simple, action)
+
+def _execute_action_simple(action):
+    a = action.get('action', '')
+    if a == 'navigate':
+        return _navigate(action.get('url', ''))
+    elif a == 'search':
+        return _search(action.get('query', ''))
+    elif a == 'read_page':
+        return _read_page()
+    else:
+        return f"Unknown action: {a}"
+
+def browser_close():
+    """Disconnect from the browser."""
+    return _submit(_close_browser, timeout=15)
+
+def browser_is_connected() -> bool:
+    return _page is not None
+
 def browser_task(
     task: str,
     on_screenshot: Callable = None,
@@ -281,149 +474,27 @@ def browser_task(
     max_steps: int = 25
 ) -> str:
     """
-    Execute any browser task Atlas-style.
+    Execute any browser task using DOM automation.
+
+    Connects to user's real Edge browser (all logins intact).
+    Safe to call from asyncio / IPython kernel.
 
     Examples:
-        browser_task("Go to google.com and search for AI")
-        browser_task("Open Gmail and read last 5 emails")
+        browser_task("Go to google.com")
+        browser_task("Search Google for AI desktop agents")
         browser_task("Go to YouTube find Python tutorials")
+        browser_task("Open Gmail and check emails")
     """
-
-    try:
-        page = get_page()
-    except Exception as e:
-        return f"Browser failed to open: {e}"
-
-    history = []
-    extracted_data = []
-
-    if on_action:
-        on_action(f"Browser task: {task}")
-
-    for step in range(1, max_steps + 1):
-        # Take screenshot
-        if on_action:
-            on_action(
-                f"Step {step}: Capturing browser..."
-            )
-
-        try:
-            screenshot = take_screenshot()
-        except Exception as e:
-            return f"Screenshot failed: {e}"
-
-        # Show screenshot in AIDA Live Screen panel
-        if on_screenshot and screenshot:
-            try:
-                from PyQt6.QtGui import QPixmap
-                from PyQt6.QtCore import QByteArray
-                img_data = base64.b64decode(screenshot)
-                pixmap = QPixmap()
-                pixmap.loadFromData(QByteArray(img_data))
-                if not pixmap.isNull():
-                    on_screenshot(pixmap)
-            except Exception:
-                pass
-
-        # Ask GPT-4o what to do
-        if on_action:
-            on_action(
-                f"Step {step}: Analyzing with GPT-4o..."
-            )
-
-        try:
-            action = ask_gpt4o_vision(
-                task, screenshot, history, step
-            )
-        except json.JSONDecodeError as e:
-            if on_action:
-                on_action(
-                    f"Step {step}: JSON parse error, retrying..."
-                )
-            continue
-        except Exception as e:
-            if on_action:
-                on_action(f"Step {step}: Error: {e}")
-            if step > 3:
-                return f"Vision error: {e}"
-            continue
-
-        # Done?
-        if action.get('action') == 'complete':
-            result = action.get('result', '')
-            if extracted_data:
-                result = '\n\n'.join(extracted_data)
-            if on_action:
-                on_action("Task complete!")
-            return result or "Task completed successfully"
-
-        # Log the action
-        if on_action:
-            on_action(
-                f"Step {step}: "
-                f"{action.get('description', '...')}"
-            )
-
-        # Execute the action
-        result = execute_action(page, action)
-
-        # Collect extracted data
-        if action.get('action') == 'extract':
-            data = action.get('data', '')
-            if data:
-                extracted_data.append(data)
-
-        history.append({
-            'step': step,
-            'action': action,
-            'result': result
-        })
-
-    # Return whatever we extracted
-    if extracted_data:
-        return '\n\n'.join(extracted_data)
-    return "Reached maximum steps without completing"
-
-
-def browser_close():
-    """Close the browser."""
-    global _context, _page, _playwright_inst
-    with _lock:
-        try:
-            if _context:
-                _context.close()
-            if _playwright_inst:
-                _playwright_inst.stop()
-        except Exception:
-            pass
-        _context = None
-        _page = None
-        _playwright_inst = None
-    return "Browser closed"
-
-
-def browser_is_connected() -> bool:
-    """Check if browser is open."""
-    return _page is not None
-
-
-def create_email_summary_doc(
-    sender: str,
-    emails: list,
-    summary: str
-) -> str:
-    from aida.controller.docx_generator import DocxGenerator
-    return DocxGenerator().create_email_summary(
-        sender, emails, summary
+    return _submit(
+        _browser_task_impl, task, max_steps,
+        timeout=120
     )
 
 
-def create_report_doc(
-    title: str,
-    content: str,
-    filename: str = None
-) -> str:
+def create_email_summary_doc(sender, emails, summary):
     from aida.controller.docx_generator import DocxGenerator
-    return DocxGenerator().create_general_report(
-        title, content, filename
-    )
+    return DocxGenerator().create_email_summary(sender, emails, summary)
+
+def create_report_doc(title, content, filename=None):
+    from aida.controller.docx_generator import DocxGenerator
+    return DocxGenerator().create_general_report(title, content, filename)

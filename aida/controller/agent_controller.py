@@ -198,7 +198,7 @@ class AgentController(QObject):
         engine = OpenInterpreter(
             auto_run=False,
             disable_telemetry=True,
-            conversation_history=False,
+            conversation_history=True,
         )
         engine.llm.model = os.getenv("AIDA_MODEL", "gpt-4o-mini")
         if engine.llm.model.startswith("gemini/"):
@@ -225,7 +225,7 @@ class AgentController(QObject):
         """Wire browser vision loop to UI. (Deprecated: Playwright agent handles this directly)"""
         pass
 
-    def run_prompt(self, user_text: str, reset_history: bool = True):
+    def run_prompt(self, user_text: str, reset_history: bool = False):
         if self._worker and self._worker.isRunning():
             return
         if reset_history:
