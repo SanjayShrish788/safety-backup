@@ -31,7 +31,7 @@ class _Worker(QThread):
 
     def run(self):
         try:
-            self.action_logged.emit("thinking", "Sending prompt to LLM…")
+            self.action_logged.emit("thinking", "Sending prompt to LLM...")
             stream = self._engine.chat(
                 message=self._prompt,
                 display=False,
@@ -56,13 +56,13 @@ class _Worker(QThread):
         # ── Code being written ───────────────────────────────────────────────
         if role == "assistant" and ctype == "code":
             if start:
-                self.action_logged.emit("action", "Writing code…")
+                self.action_logged.emit("action", "Writing code...")
 
         # ── Code output / result ─────────────────────────────────────────────
         elif role == "computer" and ctype == "console":
             stripped = content.strip()
             if stripped and stripped not in ("None", "1"):
-                self.action_logged.emit("success", f"Output: {stripped[:120]}")
+                self.action_logged.emit("success", f"Output: {stripped}")
 
         # ── Agent text response — route to chat panel ────────────────────────
         elif role == "assistant" and ctype == "message":
