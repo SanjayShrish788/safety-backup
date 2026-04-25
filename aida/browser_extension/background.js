@@ -1,29 +1,59 @@
 let ws = null;
 let isConnected = false;
+let reconnectTimeout = null;
+const SERVER_URL = "ws://localhost:8765";
+
+function updateBadge(connected) {
+  chrome.action.setBadgeText({ text: connected ? "ON" : "OFF" });
+  chrome.action.setBadgeBackgroundColor({
+    color: connected ? "#7c3aed" : "#666"
+  });
+}
 
 function connect() {
-  ws = new WebSocket("ws://localhost:8765");
+  // Do not create duplicate sockets when already connected.
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    console.log("Already connected");
+    return;
+  }
+
+  if (ws && ws.readyState === WebSocket.CONNECTING) {
+    ws.close();
+  }
+
+  try {
+    ws = new WebSocket(SERVER_URL);
+  } catch (e) {
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout);
+    }
+    reconnectTimeout = setTimeout(connect, 5000);
+    return;
+  }
 
   ws.onopen = () => {
     isConnected = true;
-    chrome.action.setBadgeText({ text: "ON" });
-    chrome.action.setBadgeBackgroundColor({
-      color: "#7c3aed"
-    });
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout);
+      reconnectTimeout = null;
+    }
+    updateBadge(true);
     console.log("AIDA: Connected");
   };
 
   ws.onclose = () => {
     isConnected = false;
-    chrome.action.setBadgeText({ text: "OFF" });
-    chrome.action.setBadgeBackgroundColor({
-      color: "#666"
-    });
-    setTimeout(connect, 3000);
+    updateBadge(false);
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout);
+    }
+    reconnectTimeout = setTimeout(connect, 5000);
   };
 
   ws.onerror = () => {
-    setTimeout(connect, 3000);
+    isConnected = false;
+    updateBadge(false);
+    // Let onclose drive reconnect timing to avoid duplicate loops.
   };
 
   ws.onmessage = async (event) => {
@@ -36,12 +66,14 @@ function connect() {
       result = { error: error.message };
     }
 
-    ws.send(
-      JSON.stringify({
-        id: command.id,
-        result
-      })
-    );
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          id: command.id,
+          result
+        })
+      );
+    }
   };
 }
 
