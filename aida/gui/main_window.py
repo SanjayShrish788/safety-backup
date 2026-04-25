@@ -67,6 +67,7 @@ class MainWindow(QMainWindow):
         self.controller.code_executing.connect(
             lambda code: self.action_log.log("action", f"Code: {code[:80].strip()}…")
         )
+        self.controller.confirmation_requested.connect(self._on_confirmation_requested)
         self.controller.message_started.connect(self._on_message_started)
         self.controller.error_occurred.connect(self._on_error)
         self.controller.rate_limit_hit.connect(self._on_rate_limit)
@@ -268,6 +269,13 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self)
         if dlg.exec():
             self._apply_settings(dlg.get_values())
+
+    def _on_confirmation_requested(self, language: str, code: str, risk: str):
+        from aida.gui.confirmation_dialog import CodeConfirmationDialog
+
+        dlg = CodeConfirmationDialog(code, risk, self)
+        dlg.exec()
+        self.controller.resolve_confirmation(dlg.choice)
 
     def _apply_settings(self, values: dict):
         if values.get("api_key"):

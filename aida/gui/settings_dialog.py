@@ -119,7 +119,7 @@ class SettingsDialog(QDialog):
         if not matched:
             self._model.setCurrentIndex(0)  # fall back to GPT-4o Mini
         self._on_model_changed(self._model.currentIndex())
-        auto_run = os.getenv("AIDA_AUTO_RUN", "true").lower() == "true"
+        auto_run = os.getenv("AIDA_AUTO_RUN", "false").lower() == "true"
         self._auto_run.setChecked(auto_run)
 
     def _save(self):
