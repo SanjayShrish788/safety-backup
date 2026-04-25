@@ -13,17 +13,15 @@ load_dotenv()
 _ENV_PATH = pathlib.Path(__file__).resolve().parents[2] / ".env"
 
 _MODELS = [
-    ("Gemini 2.5 Flash (recommended)",          "gemini/gemini-2.5-flash"),
-    ("Gemini 2.5 Flash Lite (unlimited quota)", "gemini/gemini-2.5-flash-lite"),
-    ("Gemma 4 31B ⚠ (experimental)",            "gemini/gemma-4-31b-it"),
+    ("GPT-4o Mini (recommended)",  "gpt-4o-mini"),
+    ("GPT-4o (most capable)",      "gpt-4o"),
+    ("GPT-4.1 Mini (latest)",      "gpt-4.1-mini"),
+    ("Gemini 2.5 Flash (Google)",  "gemini/gemini-2.5-flash"),
 ]
 
-_GEMMA_IDS = {"gemini/gemma-4-31b-it"}
+_GEMMA_IDS: set[str] = set()   # no experimental-warning models currently
 
-_GEMMA_WARNING = (
-    "⚠  Experimental — tool calling may be unreliable. "
-    "Use Gemini 2.5 Flash for reliable demos."
-)
+_GEMMA_WARNING = ""
 
 
 class SettingsDialog(QDialog):
@@ -48,12 +46,16 @@ class SettingsDialog(QDialog):
         root.addWidget(self._divider())
 
         # API Key
-        root.addWidget(self._field_label("Google AI Studio API Key"))
+        root.addWidget(self._field_label("API Key"))
         self._api_key = QLineEdit()
         self._api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._api_key.setPlaceholderText("AIza…")
+        self._api_key.setPlaceholderText("sk-… (OpenAI) or AIza… (Google)")
         self._api_key.setFixedHeight(38)
         root.addWidget(self._api_key)
+
+        api_hint = QLabel("OpenAI key (sk-…) or Google AI key (AIza…)")
+        api_hint.setStyleSheet("color: #6b6b75; font-size: 11px;")
+        root.addWidget(api_hint)
 
         # Model
         root.addWidget(self._field_label("Model"))
@@ -105,8 +107,9 @@ class SettingsDialog(QDialog):
         self._gemma_warn.setVisible(model_id in _GEMMA_IDS)
 
     def _load_current(self):
-        self._api_key.setText(os.getenv("GEMINI_API_KEY", ""))
-        current_model = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
+        api_key = os.getenv("OPENAI_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")
+        self._api_key.setText(api_key)
+        current_model = os.getenv("AIDA_MODEL", "gpt-4o-mini")
         matched = False
         for i, (_, model_id) in enumerate(_MODELS):
             if model_id == current_model:
@@ -114,7 +117,7 @@ class SettingsDialog(QDialog):
                 matched = True
                 break
         if not matched:
-            self._model.setCurrentIndex(0)  # fall back to Gemini 2.5 Flash
+            self._model.setCurrentIndex(0)  # fall back to GPT-4o Mini
         self._on_model_changed(self._model.currentIndex())
         auto_run = os.getenv("AIDA_AUTO_RUN", "true").lower() == "true"
         self._auto_run.setChecked(auto_run)
@@ -126,7 +129,10 @@ class SettingsDialog(QDialog):
 
         env = str(_ENV_PATH)
         if api_key:
-            set_key(env, "GEMINI_API_KEY", api_key)
+            if api_key.startswith("sk-"):
+                set_key(env, "OPENAI_API_KEY", api_key)
+            else:
+                set_key(env, "GEMINI_API_KEY", api_key)
         set_key(env, "AIDA_MODEL",    model_id)
         set_key(env, "AIDA_AUTO_RUN", auto_run)
         self.accept()

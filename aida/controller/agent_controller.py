@@ -86,10 +86,10 @@ class _Worker(QThread):
         if ("ratelimit" in error_str or "rate_limit" in error_str
                 or "429" in error_str or "resource_exhausted" in error_str
                 or "quota" in error_str):
-            return "⚠ Rate limit reached. Switch to Flash Lite in Settings for unlimited quota."
+            return "⚠ Rate limit reached. Please wait or try another model in Settings."
 
         if "midstream" in error_str or "fallback" in error_str:
-            return "⚠ Rate limit reached. Please wait or switch to Flash Lite in Settings."
+            return "⚠ Rate limit reached. Please wait or try another model in Settings."
 
         if ("authentication" in error_str or "api_key" in error_str
                 or "401" in error_str):
@@ -154,8 +154,11 @@ class AgentController(QObject):
             disable_telemetry=True,
             conversation_history=False,
         )
-        engine.llm.model           = os.getenv("AIDA_MODEL", "gemini/gemini-2.5-flash")
-        engine.llm.api_key         = os.getenv("GEMINI_API_KEY", "")
+        engine.llm.model = os.getenv("AIDA_MODEL", "gpt-4o-mini")
+        if engine.llm.model.startswith("gemini/"):
+            engine.llm.api_key = os.getenv("GEMINI_API_KEY", "")
+        else:
+            engine.llm.api_key = os.getenv("OPENAI_API_KEY", "")
         engine.llm.supports_vision = True
         engine.computer.emit_images = True
         engine.custom_instructions = (

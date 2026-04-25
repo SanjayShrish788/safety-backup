@@ -12,9 +12,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from dotenv import load_dotenv
 load_dotenv()
 
-api_key = os.getenv("GEMINI_API_KEY")
+api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
-    print("ERROR: GEMINI_API_KEY not found. Create a .env file with GEMINI_API_KEY=<your key>.")
+    print("ERROR: OPENAI_API_KEY not found. Add OPENAI_API_KEY=sk-... to your .env file.")
     sys.exit(1)
 
 print("Importing engine...")
@@ -31,7 +31,7 @@ try:
         disable_telemetry=True,
         conversation_history=False,
     )
-    engine.llm.model = "gemini/gemini-2.5-flash"
+    engine.llm.model   = "gpt-4o-mini"
     engine.llm.api_key = api_key
 except Exception as e:
     print(f"ERROR: Failed to create engine instance: {e}")
