@@ -16,12 +16,10 @@ BROWSER_TOOL_PRELUDE = """# AIDA Browser Tools (always available)
 try:
     from aida.engine.browser_tool import (
         browser_open, browser_click, browser_type,
-        browser_press, browser_get_text,
-        browser_screenshot, browser_wait,
-        browser_scroll, browser_url, browser_close,
+        browser_press, browser_get_text, browser_url,
+        browser_scroll, browser_wait, browser_close,
         gmail_get_emails, create_email_summary_doc,
-        create_report_doc, smart_browser_init,
-        use_browser, get_open_browser_names
+        create_report_doc
     )
 except ImportError:
     pass
