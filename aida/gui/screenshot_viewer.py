@@ -1,4 +1,5 @@
 """Live screenshot preview panel."""
+import base64
 import pathlib
 from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout
 from PyQt6.QtCore import Qt, QTimer
@@ -64,6 +65,16 @@ class ScreenshotViewer(QWidget):
         """Accept a QPixmap or a file path string/Path."""
         if isinstance(source, QPixmap):
             self._pixmap = source
+        elif isinstance(source, str):
+            pixmap = QPixmap()
+            try:
+                data = base64.b64decode(source)
+                if pixmap.loadFromData(data):
+                    self._pixmap = pixmap
+                else:
+                    self._pixmap = QPixmap(str(source))
+            except Exception:
+                self._pixmap = QPixmap(str(source))
         else:
             self._pixmap = QPixmap(str(source))
 

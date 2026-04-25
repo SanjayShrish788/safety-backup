@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "AIDA Browser Bridge",
+  "name": "AIDA Bridge",
   "version": "1.0",
-  "description": "Connects your browser to AIDA desktop agent",
+  "description": "AI Browser Agent - Connect AIDA to your browser",
   "permissions": [
     "tabs",
     "activeTab",
     "scripting",
     "storage",
     "webNavigation",
-    "cookies"
+    "captureVisibleTab"
   ],
   "host_permissions": [
     "<all_urls>"

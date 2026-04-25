@@ -2,6 +2,7 @@
 import base64
 import os
 import pathlib
+import re
 import threading
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
@@ -23,6 +24,7 @@ class _Worker(QThread):
     code_executing   = pyqtSignal(str)         # code text
     confirmation_requested = pyqtSignal(str, str, str)  # language, code, risk
     ask_user_requested = pyqtSignal(str)
+    browser_task_requested = pyqtSignal(str)
     error_occurred   = pyqtSignal(str)
     rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
@@ -33,6 +35,8 @@ class _Worker(QThread):
         self._prompt = prompt
         self._confirmation_event = threading.Event()
         self._confirmation_choice = "deny"
+        self._assistant_buffer = ""
+        self._pending_message_started = False
 
     def run(self):
         try:
@@ -103,11 +107,33 @@ class _Worker(QThread):
         # ── Agent text response — route to chat panel ────────────────────────
         elif role == "assistant" and ctype == "message":
             if start:
-                self.message_started.emit()
+                self._assistant_buffer = ""
+                self._pending_message_started = True
             elif end:
+                stripped = self._assistant_buffer.strip()
+                if stripped.startswith("BROWSER_TASK:"):
+                    task = stripped.split("BROWSER_TASK:", 1)[1].strip()
+                    self.browser_task_requested.emit(task)
+                    return False
+                if self._pending_message_started:
+                    self.message_started.emit()
+                    if self._assistant_buffer:
+                        self.message_chunk.emit(self._assistant_buffer)
+                self._pending_message_started = False
                 self.message_complete.emit()
             elif content:
-                self.message_chunk.emit(str(content))
+                self._assistant_buffer += str(content)
+                stripped = self._assistant_buffer.strip()
+                if stripped.startswith("BROWSER_TASK:"):
+                    return True
+                if self._pending_message_started:
+                    self.message_started.emit()
+                    self._pending_message_started = False
+                    if self._assistant_buffer:
+                        self.message_chunk.emit(self._assistant_buffer)
+                        self._assistant_buffer = ""
+                else:
+                    self.message_chunk.emit(str(content))
 
         # ── Screenshot ───────────────────────────────────────────────────────
         elif role == "computer" and ctype == "image":
@@ -182,6 +208,7 @@ class AgentController(QObject):
     code_executing   = pyqtSignal(str)
     confirmation_requested = pyqtSignal(str, str, str)
     ask_user_requested = pyqtSignal(str)
+    browser_task_requested = pyqtSignal(str)
     error_occurred   = pyqtSignal(str)
     rate_limit_hit   = pyqtSignal()
     task_finished    = pyqtSignal()
@@ -190,6 +217,7 @@ class AgentController(QObject):
         super().__init__(parent)
         self._worker: _Worker | None = None
         self._engine = self._make_engine()
+        self.vision_agent = self._make_vision_agent()
 
     def _make_engine(self):
         from aida.engine.core import OpenInterpreter
@@ -219,8 +247,25 @@ class AgentController(QObject):
         )
         return engine
 
+    def _make_vision_agent(self):
+        from aida.controller.vision_browser_agent import VisionBrowserAgent
+
+        return VisionBrowserAgent()
+
     def run_prompt(self, user_text: str, reset_history: bool = True):
         if self._worker and self._worker.isRunning():
+            return
+        if self.vision_agent._running:
+            return
+        if is_browser_task(user_text):
+            if not self.vision_agent.is_browser_connected():
+                self.error_occurred.emit(
+                    "Please install AIDA Bridge extension in Edge. Check INSTALL_EXTENSION.md for instructions."
+                )
+                self.task_finished.emit()
+                return
+            self.browser_task_requested.emit(user_text)
+            self.task_finished.emit()
             return
         if reset_history:
             self._engine.messages = []
@@ -234,6 +279,7 @@ class AgentController(QObject):
         self._worker.code_executing.connect(self.code_executing)
         self._worker.confirmation_requested.connect(self.confirmation_requested)
         self._worker.ask_user_requested.connect(self.ask_user_requested)
+        self._worker.browser_task_requested.connect(self.browser_task_requested)
         self._worker.error_occurred.connect(self.error_occurred)
         self._worker.rate_limit_hit.connect(self.rate_limit_hit)
         self._worker.task_finished.connect(self._on_finished)
@@ -245,6 +291,8 @@ class AgentController(QObject):
             self._worker.resolve_confirmation("deny")
             if hasattr(self._engine, "stop_event"):
                 self._engine.stop_event.set()
+        if self.vision_agent._running:
+            self.vision_agent.stop()
 
     def resolve_confirmation(self, choice: str):
         if self._worker:
@@ -258,7 +306,10 @@ class AgentController(QObject):
 
     @property
     def is_running(self) -> bool:
-        return bool(self._worker and self._worker.isRunning())
+        return bool(
+            (self._worker and self._worker.isRunning())
+            or self.vision_agent._running
+        )
 
 
 def classify_code_risk(code: str) -> str:
@@ -307,3 +358,26 @@ def classify_code_risk(code: str) -> str:
         return "MEDIUM"
 
     return "LOW"
+
+
+_BROWSER_PATTERNS = (
+    "open browser",
+    "go to",
+    "search on",
+    "open google",
+    "open youtube",
+    "open gmail",
+    "find on",
+    "browse to",
+    "visit",
+    "check email",
+    "my gmail",
+    "open edge",
+)
+
+
+def is_browser_task(text: str) -> bool:
+    lowered = text.lower()
+    if any(pattern in lowered for pattern in _BROWSER_PATTERNS):
+        return True
+    return bool(re.search(r"\b[\w-]+\.(com|org|net|io)\b", lowered))
