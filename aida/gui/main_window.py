@@ -20,6 +20,7 @@ from aida.controller.teach_mode import (
     list_workflows,
     load_workflow,
 )
+from aida.controller.scheduler import get_scheduler
 
 _MODEL_SHORT_NAMES = {
     "gpt-4o-mini":               "GPT-4o Mini",
@@ -82,6 +83,15 @@ class MainWindow(QMainWindow):
         self._build_controller()
         self._build_shortcuts()
         self._reset_controls()  # sync status pill with engine's initial model
+        
+        # Boot background scheduler
+        self._scheduler = get_scheduler()
+        self._scheduler.start(callback=self._on_schedule_trigger)
+
+    def _on_schedule_trigger(self, prompt: str):
+        # Called by background thread, ensure safe execution
+        self.input_field.setPlainText(prompt)
+        self._on_run()
 
     def _center(self):
         geo = self.screen().availableGeometry()
@@ -375,6 +385,7 @@ class MainWindow(QMainWindow):
             self.run_btn.setEnabled(False)
             self.stop_btn.setEnabled(True)
             self._set_status("● Running…", "#febc2e")
+            self.setWindowState(Qt.WindowState.WindowMinimized)
             self.controller.run_prompt(text, reset_history=False)
             return
 
@@ -387,6 +398,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self._set_status("● Running…", "#febc2e")
+        self.setWindowState(Qt.WindowState.WindowMinimized)
 
         self.controller.run_prompt(text)
 
@@ -517,6 +529,11 @@ class MainWindow(QMainWindow):
             self._set_status(f"⏳ Rate limited — wait {self._cooldown_remaining}s", "#febc2e")
 
     def _reset_controls(self):
+        if self.isMinimized():
+            self.setWindowState(Qt.WindowState.WindowNoState)
+            self.showNormal()
+            self.activateWindow()
+
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         model_id = self.controller._engine.llm.model

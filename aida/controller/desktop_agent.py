@@ -21,26 +21,65 @@ You are given a user task and a screenshot of the user's primary monitor.
 Current mouse cursor position is denoted by a RED transparent circle with a white border.
 You MUST output ONLY valid JSON in the following format:
 {
-    "action": "click_text" | "click_coordinate" | "double_click" | "right_click" | "left_click_drag" | "type" | "hotkey" | "press" | "scroll" | "wait" | "complete",
-    "text": "Text to click/type (for click_text, type, hotkey, press, right_click)",
+    "action": "click_text" | "click_grid" | "click_coordinate" | "double_click" | "right_click" | "left_click_drag" | "type" | "hotkey" | "press" | "scroll" | "wait" | "complete",
+    "text": "Text to click/type",
+    "grid_id": "D2",
     "x": 0, "y": 0,
     "amount": -500,
     "seconds": 2
 }
 
 Guidelines:
-1. To click elements with text, use `click_text`. Provide exactly the text visible on the button/menu. The system will use OCR to find and click it exactly. (e.g. "File", "Settings", "Save")
-2. To right-click, use `right_click`. You can pass "text" to right-click a word via OCR, or "x" and "y" for coordinates.
-3. To drag, use `left_click_drag` providing the target "x" and "y". It will hold left click and drag to that location from the current position.
-4. If the target is an icon with no text, use `click_coordinate` and estimate X/Y coordinates based on the screenshot. (Screen is usually top-left 0,0).
-5. To open apps like Settings or Excel, you can press the hotkey "win", wait 1 second, type the app name, and press "enter".
-6. To click something twice, use `double_click` with X/Y or combine it with `click_text` by first clicking the text to select it.
-7. If the task is finished, return `{"action": "complete"}`.
+1. To click elements with text, use `click_text`. Provide exactly the text visible on the button/menu. The system will use OCR to find and click it exactly.
+2. A transparent 16x9 Set-Of-Mark Coordinate Grid overlies the image. Use `click_grid` providing the "grid_id" (e.g. "A1", "D4") to click the center of any square immediately. Use this if OCR fails.
+3. To right-click, use `right_click` with either "text" (OCR), "grid_id", or "x"/"y" coordinates.
+4. To drag, use `left_click_drag` providing the target "x"/"y" or "grid_id".
+5. If the target is an icon with no text, use `click_grid` instead of guessing raw coordinates.
+6. To open apps like Settings or Excel, you can press the hotkey "win", wait 1 second, type the app name, and press "enter".
+7. To click something twice, use `double_click`.
+8. If the task is finished, return `{"action": "complete"}`.
 """
 
+from PIL import ImageFont
+
+def _draw_som_grid(img: Image.Image) -> Image.Image:
+    \"\"\"Draw a 16x9 grid with labels A1...P9 on the image.\"\"\"
+    draw = ImageDraw.Draw(img, 'RGBA')
+    width, height = img.size
+    cols, rows = 16, 9
+    cell_w = width / cols
+    cell_h = height / rows
+    
+    # Grid lines
+    for i in range(1, cols):
+        x = i * cell_w
+        draw.line([(x, 0), (x, height)], fill=(0, 255, 255, 60), width=1)
+    for i in range(1, rows):
+        y = i * cell_h
+        draw.line([(0, y), (width, y)], fill=(0, 255, 255, 60), width=1)
+        
+    try:
+        font = ImageFont.truetype("arial.ttf", size=max(12, int(height/60)))
+    except:
+        font = ImageFont.load_default()
+        
+    col_labels = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for r in range(rows):
+        for c in range(cols):
+            label = f"{col_labels[c]}{r+1}"
+            cx = (c * cell_w) + (cell_w / 2)
+            cy = (r * cell_h) + (cell_h / 2)
+            
+            # Subdued dark badge behind text
+            draw.rectangle([cx-12, cy-8, cx+12, cy+8], fill=(0, 0, 0, 160))
+            draw.text((cx-9, cy-6), label, fill=(0, 255, 255, 255), font=font)
+            
+    return img
+
 def _take_screenshot() -> tuple[Image.Image, str]:
-    """Take screenshot, draw cursor overlay, and return PIL Image + base64 string."""
+    \"\"\"Take screenshot, draw SOM grid & cursor overlay, and return base64.\"\"\"
     img = pyautogui.screenshot()
+    img = _draw_som_grid(img)
     
     # Draw cursor overlay
     try:
@@ -124,57 +163,131 @@ def _execute_action(action_data: dict, img: Image.Image) -> str:
     """Execute the JSON action and return a status string."""
     action = action_data.get("action")
     
+    physical_w, physical_h = img.size
+    logical_w, logical_h = pyautogui.size()
+    scale_x = logical_w / physical_w if physical_w > 0 else 1.0
+    scale_y = logical_h / physical_h if physical_h > 0 else 1.0
+
+    def scale_coords(px, py):
+        return int(px * scale_x), int(py * scale_y)
+    
     if action == "click_text":
         text = action_data.get("text", "")
         print(f"[Desktop Agent] Scanning screen for text: '{text}' ...")
         coords = _find_text_coordinates(img, text)
         if coords:
-            x, y = coords
-            print(f"[Desktop Agent] Found '{text}' at ({x}, {y}). Clicking.")
-            pyautogui.click(x, y)
-            return f"Clicked text '{text}' at {x},{y}"
+            px, py = coords
+            lx, ly = scale_coords(px, py)
+            print(f"[Desktop Agent] Found '{text}' at physical ({px}, {py}). Clicking logical ({lx}, {ly}).")
+            pyautogui.click(lx, ly)
+            return f"Clicked text '{text}' at {px},{py}"
         else:
             print(f"[Desktop Agent] Could not find text '{text}' on screen.")
             return f"Error: Text '{text}' not found on screen."
             
+    elif action == "click_grid":
+        grid_id = action_data.get("grid_id", "").upper().strip()
+        try:
+            col_char = grid_id[0]
+            row_str = grid_id[1:]
+            col_idx = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".index(col_char)
+            row_idx = int(row_str) - 1
+            
+            cols, rows = 16, 9
+            cell_w = physical_w / cols
+            cell_h = physical_h / rows
+            
+            px = (col_idx * cell_w) + (cell_w / 2)
+            py = (row_idx * cell_h) + (cell_h / 2)
+            
+            lx, ly = scale_coords(px, py)
+            print(f"[Desktop Agent] Grid {grid_id} -> logical ({lx}, {ly})")
+            pyautogui.click(lx, ly)
+            return f"Clicked grid {grid_id}"
+        except Exception as e:
+            return f"Error parsing grid_id '{grid_id}': {e}"
+            
     elif action == "click_coordinate":
-        x = action_data.get("x", 0)
-        y = action_data.get("y", 0)
-        print(f"[Desktop Agent] Clicking coordinate ({x}, {y})")
-        pyautogui.click(x, y)
-        return f"Clicked coordinates {x},{y}"
+        px = action_data.get("x", 0)
+        py = action_data.get("y", 0)
+        lx, ly = scale_coords(px, py)
+        print(f"[Desktop Agent] Clicking coordinate physical ({px}, {py}) -> logical ({lx}, {ly})")
+        pyautogui.click(lx, ly)
+        return f"Clicked coordinates {px},{py}"
         
     elif action == "double_click":
-        x = action_data.get("x", 0)
-        y = action_data.get("y", 0)
-        print(f"[Desktop Agent] Double clicking ({x}, {y})")
-        pyautogui.doubleClick(x, y)
-        return f"Double clicked {x},{y}"
+        px = action_data.get("x", 0)
+        py = action_data.get("y", 0)
+        lx, ly = scale_coords(px, py)
+        print(f"[Desktop Agent] Double clicking physical ({px}, {py}) -> logical ({lx}, {ly})")
+        pyautogui.doubleClick(lx, ly)
+        return f"Double clicked {px},{py}"
         
     elif action == "right_click":
         text = action_data.get("text", "")
+        grid_id = action_data.get("grid_id", "").upper().strip()
         if text:
             print(f"[Desktop Agent] Scanning screen for text to right-click: '{text}' ...")
             coords = _find_text_coordinates(img, text)
             if coords:
-                x, y = coords
-                print(f"[Desktop Agent] Found '{text}' at ({x}, {y}). Right clicking.")
-                pyautogui.rightClick(x, y)
-                return f"Right-clicked text '{text}' at {x},{y}"
+                px, py = coords
+                lx, ly = scale_coords(px, py)
+                print(f"[Desktop Agent] Found '{text}' at physical ({px}, {py}). Right clicking logical ({lx}, {ly}).")
+                pyautogui.rightClick(lx, ly)
+                return f"Right-clicked text '{text}' at {px},{py}"
             else:
                 return f"Error: Text '{text}' not found for right click."
+        elif grid_id:
+            try:
+                col_char = grid_id[0]
+                row_str = grid_id[1:]
+                col_idx = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".index(col_char)
+                row_idx = int(row_str) - 1
+                
+                cols, rows = 16, 9
+                cell_w = physical_w / cols
+                cell_h = physical_h / rows
+                
+                px = (col_idx * cell_w) + (cell_w / 2)
+                py = (row_idx * cell_h) + (cell_h / 2)
+                
+                lx, ly = scale_coords(px, py)
+                pyautogui.rightClick(lx, ly)
+                return f"Right-clicked grid {grid_id}"
+            except Exception as e:
+                return f"Error right_click grid_id '{grid_id}': {e}"
         else:
-            x, y = action_data.get("x", 0), action_data.get("y", 0)
-            print(f"[Desktop Agent] Right-clicking ({x}, {y})")
-            pyautogui.rightClick(x, y)
-            return f"Right clicked {x},{y}"
+            px, py = action_data.get("x", 0), action_data.get("y", 0)
+            lx, ly = scale_coords(px, py)
+            print(f"[Desktop Agent] Right-clicking logical ({lx}, {ly})")
+            pyautogui.rightClick(lx, ly)
+            return f"Right clicked {px},{py}"
             
     elif action == "left_click_drag":
-        x = action_data.get("x", 0)
-        y = action_data.get("y", 0)
-        print(f"[Desktop Agent] Dragging to ({x}, {y})")
-        pyautogui.dragTo(x, y, duration=0.8, button='left')
-        return f"Dragged mouse to {x},{y}"
+        grid_id = action_data.get("grid_id", "").upper().strip()
+        if grid_id:
+            try:
+                col_char = grid_id[0]
+                row_str = grid_id[1:]
+                col_idx = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".index(col_char)
+                row_idx = int(row_str) - 1
+                cols, rows = 16, 9
+                cell_w = physical_w / cols
+                cell_h = physical_h / rows
+                px = (col_idx * cell_w) + (cell_w / 2)
+                py = (row_idx * cell_h) + (cell_h / 2)
+                lx, ly = scale_coords(px, py)
+                pyautogui.dragTo(lx, ly, duration=0.8, button='left')
+                return f"Dragged mouse to grid {grid_id}"
+            except Exception as e:
+                return f"Error drag grid_id '{grid_id}': {e}"
+        else:
+            px = action_data.get("x", 0)
+            py = action_data.get("y", 0)
+            lx, ly = scale_coords(px, py)
+            print(f"[Desktop Agent] Dragging to logical ({lx}, {ly})")
+            pyautogui.dragTo(lx, ly, duration=0.8, button='left')
+            return f"Dragged mouse to {px},{py}"
         
     elif action == "type":
         text = action_data.get("text", "")

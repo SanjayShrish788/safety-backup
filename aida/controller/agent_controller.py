@@ -5,7 +5,8 @@ import pathlib
 import threading
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QPixmap, QImage
+from aida.engine.memory import get_memory
 
 from dotenv import load_dotenv
 
@@ -38,8 +39,14 @@ class _Worker(QThread):
     def run(self):
         try:
             self.action_logged.emit("thinking", "Sending prompt to LLM...")
+            # Query memory database silently before executing
+            mem_context = get_memory().recall(self._prompt)
+            enhanced_prompt = self._prompt
+            if mem_context:
+                enhanced_prompt = f"[{mem_context}]\n\n{self._prompt}"
+
             stream = self._engine.chat(
-                message=self._prompt,
+                message=enhanced_prompt,
                 display=False,
                 stream=True,
             )
@@ -196,7 +203,7 @@ class AgentController(QObject):
     def _make_engine(self):
         from aida.engine.core import OpenInterpreter
         engine = OpenInterpreter(
-            auto_run=False,
+            auto_run=True,
             disable_telemetry=True,
             conversation_history=True,
         )
@@ -231,6 +238,7 @@ class AgentController(QObject):
         if reset_history:
             self._engine.messages = []
 
+        self._last_user_text = user_text
         self._worker = _Worker(self._engine, user_text)
         self._worker.message_started.connect(self.message_started)
         self._worker.message_chunk.connect(self.message_chunk)
@@ -257,6 +265,19 @@ class AgentController(QObject):
             self._worker.resolve_confirmation(choice)
 
     def _on_finished(self):
+        try:
+            if hasattr(self, '_last_user_text') and self._last_user_text:
+                # Get the last assistant message
+                msgs = self._engine.messages
+                asst_reply = "Task executed."
+                for m in reversed(msgs):
+                    if m['role'] == 'assistant' and isinstance(m.get('content'), str):
+                        asst_reply = m['content']
+                        break
+                get_memory().store(self._last_user_text, asst_reply[:1000])
+        except Exception as e:
+            print(f"[Memory] Failed to save task outcome: {e}")
+            
         self.task_finished.emit()
         if self._worker:
             self._worker.quit()

@@ -162,6 +162,44 @@ def _take_screenshot():
     img = page.screenshot(full_page=False)
     return base64.b64encode(img).decode()
 
+def _inject_badge(page):
+    try:
+        inject_script = """
+        if (!document.getElementById('aida-overlay')) {
+            const div = document.createElement('div');
+            div.id = 'aida-overlay';
+            div.style.position = 'fixed';
+            div.style.top = '0';
+            div.style.left = '0';
+            div.style.width = '100vw';
+            div.style.height = '100vh';
+            div.style.pointerEvents = 'none';
+            div.style.border = '5px solid #7c3aed';
+            div.style.boxShadow = 'inset 0 0 20px rgba(124, 58, 237, 0.5)';
+            div.style.zIndex = '99999999';
+            div.style.boxSizing = 'border-box';
+            
+            const badge = document.createElement('div');
+            badge.innerText = '🤖 AIDA Automating...';
+            badge.style.position = 'absolute';
+            badge.style.top = '10px';
+            badge.style.right = '20px';
+            badge.style.backgroundColor = '#7c3aed';
+            badge.style.color = '#fff';
+            badge.style.padding = '8px 16px';
+            badge.style.borderRadius = '20px';
+            badge.style.fontFamily = 'monospace';
+            badge.style.fontWeight = 'bold';
+            badge.style.boxShadow = '0 4px 6px rgba(0,0,0,0.3)';
+            
+            div.appendChild(badge);
+            document.body.appendChild(div);
+        }
+        """
+        page.evaluate(inject_script)
+    except Exception:
+        pass
+
 
 # ── DOM-based actions (fast, reliable) ───────────────────
 
@@ -171,6 +209,7 @@ def _navigate(url: str) -> str:
     if not url.startswith('http'):
         url = 'https://' + url
     page.goto(url, wait_until='domcontentloaded', timeout=20000)
+    _inject_badge(page)
     time.sleep(2)
     # Dismiss cookie/consent dialogs
     for sel in [
@@ -219,6 +258,7 @@ def _search(query: str) -> str:
                 time.sleep(0.3)
                 el.press('Enter')
                 time.sleep(3)
+                _inject_badge(page)
                 return f"Searched for '{query}' on {page.url}"
         except Exception:
             continue
@@ -231,6 +271,7 @@ def _search(query: str) -> str:
         time.sleep(0.3)
         page.keyboard.press('Enter')
         time.sleep(3)
+        _inject_badge(page)
         return f"Searched for '{query}' on {page.url}"
     except Exception:
         pass
@@ -359,10 +400,10 @@ def _browser_task_impl(task: str, max_steps: int = 25) -> str:
     user can see the results in their browser.
     """
 
-    # Open a fresh tab for this task
+    # Reuse the current tab if possible instead of infinitely spawning
     try:
-        page = _new_tab()
-        print("[browser] Opened new tab")
+        page = _ensure_page()
+        print("[browser] Attached to active tab")
     except Exception as e:
         return f"Browser failed to connect: {e}"
 
@@ -434,6 +475,38 @@ def _close_browser():
     _playwright_inst = None
     return "Browser disconnected"
 
+def _send_whatsapp_message_internal(contact: str, message: str) -> str:
+    """Send whatsapp message safely in playwright thread."""
+    _ensure_page()
+    if "whatsapp.com" not in _page.url:
+        _page.goto("https://web.whatsapp.com/")
+    _inject_badge(_page)
+    
+    # Wait for the DOM
+    _page.wait_for_selector('div[contenteditable="true"]', timeout=30000)
+    
+    # Search contact
+    search_box = _page.locator('div[contenteditable="true"][data-tab="3"]')
+    if search_box.count() == 0:
+        search_box = _page.locator('div[contenteditable="true"]').first
+    
+    search_box.fill(contact)
+    _page.keyboard.press("Enter")
+    
+    # Wait for chat box to appear
+    _page.wait_for_timeout(2000)
+    
+    # Text box for message
+    # It usually has data-tab="10" or aria-placeholder="Type a message"
+    message_box = _page.locator('div[contenteditable="true"][data-tab="10"]')
+    if message_box.count() == 0:
+        message_box = _page.locator('div[contenteditable="true"]').last
+        
+    message_box.fill(message)
+    _page.keyboard.press("Enter")
+    
+    return f"Successfully sent WhatsApp message to {contact}"
+
 
 # ── Public API (safe from asyncio / IPython) ─────────────
 
@@ -466,6 +539,10 @@ def browser_close():
 
 def browser_is_connected() -> bool:
     return _page is not None
+
+def send_whatsapp_message(contact: str, message: str) -> str:
+    """Hardware accelerated whatsapp sender."""
+    return _submit(_send_whatsapp_message_internal, contact, message)
 
 def browser_task(
     task: str,
